@@ -1,27 +1,25 @@
 <div align="center">
-  <img src="logo.png" width="88" alt="SnowRust logo">
-  <h1>SnowRust</h1>
-  <p>Interactive snowfall for your Windows desktop</p>
-  <p><strong>Windows 11 x64 &nbsp; &middot; &nbsp; Rust + Win32 &nbsp; &middot; &nbsp; Portable</strong></p>
-  <img src="winter.png" width="906" alt="Settings and two sample scenes rendered with SnowRust">
-  <p><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe"><strong>Download SnowRust 12 for Windows x64</strong></a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
+  <img src="snowrust-cover.png" width="100%" alt="SnowRust for Windows 11 x64 — interactive snow for your desktop">
+  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.0">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
 </div>
 
-## Version 12
+## SnowRust 12
 
-Flakes build up on the branches and fall as the tree sways. Minimizing a window sheds its snow. Drag a ball over another one and release to stack them, even after a fast diagonal move. The tree drops into place, rebounds and settles. Window snow follows rounded corners and sheds small clumps from the ends. Sweep along a ledge to guide one snowball through uneven snow. Brief pauses keep the same ball under control. When you stop, it coasts. A side impact breaks a snowman into chunks that settle into a drift you can roll again.
+Snow gathers on window ledges and pine branches as you work. Minimize a window to watch its snow slide off, shake the tree to scatter flakes, or roll a snowball with your pointer.
 
-The simulation runs at 120 Hz. The overlay targets 24 FPS during quiet snowfall, 60 FPS for motion and up to 120 FPS while you drag or roll. A detected full-screen app hides the overlay and suspends the simulation after about a quarter of a second. Restoring the desktop resumes the scene. Windowed games may keep the overlay active.
+Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an earlier version is running, close it first with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Q</kbd>.
 
-<img src="impact.png" width="900" alt="A snowman breaking into clumps and settling into a drift after a side impact">
+<img src="snowrust-desktop.png" width="100%" alt="SnowRust 12 settings alongside two snowmen and a decorated tree with snow on its branches">
+
+<sub>Rendered with SnowRust 12. The mountain wallpaper is for this preview only.</sub>
 
 ## Make your first snowman
 
-Close earlier versions with Ctrl + Alt + Q. Run **SnowRust-Windows-x64.exe**. Snow starts slowly and settles on the primary display and along window edges. Once a layer forms, sweep the pointer through it to roll a snowball. Move away from the edge to start another ball. Hold it just above the first and release gently. The head settles into place and the face appears.
+<img src="snowrust-motion.gif" width="100%" alt="A second snowball settles onto the first, a face appears, and a side impact turns the snowman back into a drift">
 
-The snowman follows your pointer and looks straight ahead when you move below its face. Right-click its head to try another outfit, or shake the tree to send snow falling from its branches.
-
-**Pause** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd>. **Exit** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Q</kbd>.
+1. **Roll.** Let snow gather, then sweep along a snowy edge without clicking. Move away from the edge before starting another ball.
+2. **Stack.** Drag the smaller ball just above the larger one and release. The head settles and the eyes follow your pointer. Right-click the head to change outfits.
+3. **Rebuild.** Roll a ball into the base from the side. Once the pieces settle, roll a fresh ball from the drift.
 
 ## Controls
 
@@ -39,7 +37,11 @@ The snowman follows your pointer and looks straight ahead when you move below it
 | Ctrl + Alt + S | Freeze the visible scene or resume |
 | Ctrl + Alt + Q | Quit |
 
-The overlay uses the primary display. Snow starts gradually, so allow time for a layer to form. The panel controls snowfall, wind, window accumulation, tree height (91 to 308 px). Drag the tree to reposition it. The tree stays behind ordinary windows by default. Turn this off to see it over a maximized app. Full-screen mode still hides the overlay. Changes to the scene while paused take effect on resume.
+The overlay uses the primary display. Snow starts gradually, so allow time for a layer to form. The panel controls snowfall, wind, window accumulation and tree height (91 to 308 px). Drag the tree to reposition it. The tree stays behind ordinary windows by default. Turn this off to see it over a maximized app. Full-screen mode still hides the overlay. Changes to the scene while paused take effect on resume.
+
+## Performance
+
+The simulation runs at 120 Hz. The overlay targets 24 FPS during quiet snowfall, 60 FPS for motion and up to 120 FPS while you drag or roll. A detected full-screen app hides the overlay and suspends the simulation after about a quarter of a second. Restoring the desktop resumes the scene. Windowed games may keep the overlay active.
 
 ## Build
 
@@ -63,6 +65,7 @@ Run `build.cmd` instead to test, build and embed the application icon. The resul
 - `art.rs` draws the tree, snowballs and faces.
 - `ui.rs` draws the settings panel using the embedded `logo.bin`.
 - `icon.rs` embeds `logo.ico` into the release executable.
+
 ## Tree artwork
 
 [Vecteezy 52934430](https://www.vecteezy.com/png/52934430-decorated-christmas-tree-with-festive-lights-isolated-on) by Vecteezy, embedded as a premultiplied BGRA texture in fir.bgra. The tree artwork is subject to its separate Vecteezy license.
