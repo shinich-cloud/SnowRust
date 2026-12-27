@@ -15,7 +15,7 @@ Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an ear
 
 ## Make your first snowman
 
-<img src="snowrust-motion.gif" width="100%" alt="A second snowball settles onto the first, a face appears, and a side impact turns the snowman back into a drift">
+<img src="snowrust-motion-hd.gif" width="100%" alt="A second snowball settles onto the first, a face appears, and a side impact turns the snowman back into a drift">
 
 1. **Roll.** Let snow gather, then sweep along a snowy edge without clicking. Move away from the edge before starting another ball.
 2. **Stack.** Drag the smaller ball just above the larger one and release. The head settles and the eyes follow your pointer. Right-click the head to change outfits.
