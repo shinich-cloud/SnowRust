@@ -1,17 +1,19 @@
 <div align="center">
   <img src="snowrust-cover.png" width="100%" alt="SnowRust for Windows 11 x64 — interactive snow for your desktop">
-  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.0">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
+  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.1">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
 </div>
 
-## SnowRust 12
+## SnowRust 12.0.1
 
 Snow gathers on window ledges and pine branches as you work. Minimize a window to watch its snow slide off, shake the tree to scatter flakes, or roll a snowball with your pointer.
 
+The redesigned panel groups snow and tree controls separately. The status badge shows whether the scene is running or paused. Labels stay aligned as you adjust the sliders.
+
 Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an earlier version is running, close it first with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Q</kbd>.
 
-<img src="snowrust-desktop.png" width="100%" alt="SnowRust 12 settings alongside two snowmen and a decorated tree with snow on its branches">
+<img src="snowrust-desktop.png" width="100%" alt="SnowRust 12.0.1 settings alongside two snowmen and a decorated tree with snow on its branches">
 
-<sub>Rendered with SnowRust 12. The mountain wallpaper is for this preview only.</sub>
+<sub>Rendered with SnowRust 12.0.1. The mountain wallpaper is for this preview only.</sub>
 
 ## Make your first snowman
 

@@ -28,6 +28,7 @@ extern "system" {
     ) -> H;
     fn SetTextColor(dc: H, c: u32) -> u32;
     fn SetBkMode(dc: H, m: i32) -> i32;
+    fn GetTextExtentPoint32W(dc: H, s: *const u16, n: i32, size: *mut Pt) -> i32;
     fn TextOutW(dc: H, x: i32, y: i32, s: *const u16, n: i32) -> i32;
     fn GetDeviceCaps(dc: H, i: i32) -> i32;
     fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, data: *const c_void) -> H;
@@ -42,12 +43,13 @@ struct IconInfo {
     color: H,
 }
 
+const AA: i32 = 4;
 const LOGO: &[u8] = include_bytes!("logo.bin");
-const ORANGE: u32 = 0xF76414;
+const ORANGE: u32 = 0xFF803E;
 const WHITE: u32 = 0xF2F4F7;
-const GREY: u32 = 0xC1CAD4;
-const W: f32 = 446.0;
-const HG: f32 = 636.0;
+const GREY: u32 = 0xB6C2D2;
+const W: f32 = 448.0;
+const HG: f32 = 672.0;
 
 pub struct Settings {
     pub amount: f32,
@@ -62,7 +64,16 @@ pub struct Settings {
     pub behind: bool,
 }
 
+struct LabelMask {
+    text: String,
+    size: i32,
+    bold: bool,
+    width: i32,
+    height: i32,
+    pixels: Vec<(i32, i32, u8)>,
+}
 pub struct Panel {
+    labels: HashMap<(u32, u32), LabelMask>,
     pub win: H,
     cv: Canvas,
     text: Canvas,
@@ -73,8 +84,7 @@ pub struct Panel {
     was: bool,
     grab: u8,
     off: (i32, i32),
-    last: u64,
-    extra: (u32, bool),
+    last: Option<([u32; 3], [bool; 4], Hit, i32, i32, u8)>,
 }
 
 unsafe fn surface(w: i32, h: i32) -> (H, Canvas) {
@@ -113,8 +123,54 @@ unsafe fn surface(w: i32, h: i32) -> (H, Canvas) {
 pub fn inside(x: f32, y: f32, l: f32, t: f32, w: f32, h: f32) -> bool {
     x >= l && x < l + w && y >= t && y < t + h
 }
-pub fn slide(x: f32) -> f32 {
-    ((x - 24.0) / (W - 48.0)).clamp(0.0, 1.0)
+const EDGE: f32 = 40.;
+const SLIDERS: [(f32, &str); 3] = [(124., "Snowfall"), (186., "Wind"), (354., "Tree height")];
+const SWITCHES: [(f32, &str); 3] = [
+    (232., "Snow on windows"),
+    (292., "Show tree"),
+    (389., "Keep tree behind windows"),
+];
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    None,
+    Title,
+    Minimize,
+    Close,
+    Track(usize),
+    Switch(usize),
+    Pause,
+    Clear,
+}
+const BUTTONS: [(Hit, f32, f32, f32, f32); 4] = [
+    (Hit::Minimize, 356., 16., 36., 36.),
+    (Hit::Close, 396., 16., 36., 36.),
+    (Hit::Pause, 20., 434., 198., 46.),
+    (Hit::Clear, 230., 434., 198., 46.),
+];
+fn target(x: f32, y: f32) -> Hit {
+    for (hit, l, t, w, h) in BUTTONS {
+        if inside(x, y, l, t, w, h) {
+            return hit;
+        }
+    }
+    for (i, (cy, _)) in SLIDERS.iter().enumerate() {
+        if inside(x, y, EDGE - 12., cy - 15., W - 2. * EDGE + 24., 30.) {
+            return Hit::Track(i);
+        }
+    }
+    for (i, (cy, _)) in SWITCHES.iter().enumerate() {
+        if inside(x, y, 24., cy - 18., W - 48., 36.) {
+            return Hit::Switch(i);
+        }
+    }
+    if y < 68. {
+        Hit::Title
+    } else {
+        Hit::None
+    }
+}
+fn slide(x: f32) -> f32 {
+    ((x - EDGE) / (W - 2. * EDGE)).clamp(0., 1.)
 }
 
 impl Panel {
@@ -149,7 +205,7 @@ impl Panel {
             std::process::exit(1);
         }
         let (dc, cv) = surface(w, h);
-        let (tdc, text) = surface(w, h);
+        let (tdc, text) = surface(w * AA, (48. * k).ceil() as i32 * AA);
         let color = surface(64, 64);
         for (p, c) in color.1.px.iter_mut().zip(LOGO.chunks_exact(4)) {
             *p = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
@@ -186,6 +242,7 @@ impl Panel {
         ShowWindow(win, 5);
         SetForegroundWindow(win);
         Panel {
+            labels: HashMap::new(),
             win,
             cv,
             text,
@@ -196,8 +253,7 @@ impl Panel {
             was: false,
             grab: 0,
             off: (0, 0),
-            last: 0,
-            extra: (0, false),
+            last: None,
         }
     }
 
@@ -215,58 +271,111 @@ impl Panel {
         }
     }
 
-    unsafe fn label(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgb: u32) {
-        let face = wide("Segoe UI");
-        let font = CreateFontW(
-            -(size * self.k) as i32,
-            0,
-            0,
-            0,
-            if bold { 700 } else { 400 },
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            4,
-            0,
-            face.as_ptr(),
-        );
-        let old = SelectObject(self.tdc, font);
-        SetTextColor(self.tdc, 0xFFFFFF);
-        SetBkMode(self.tdc, 1);
-        let t: Vec<u16> = s.encode_utf16().collect();
-        TextOutW(
-            self.tdc,
-            (x * self.k) as i32,
-            (y * self.k) as i32,
-            t.as_ptr(),
-            t.len() as i32,
-        );
-        GdiFlush();
-        SelectObject(self.tdc, old);
-        DeleteObject(font);
-
-        let (top, bottom) = ((y * self.k) as i32, ((y + size * 1.5) * self.k) as i32);
-        for py in top.max(0)..bottom.min(self.text.h) {
-            for px in 0..self.text.w {
-                let i = (py * self.text.w + px) as usize;
-                let a = (self.text.px[i] >> 16) & 255;
-                if a != 0 {
-                    self.cv.blend(px, py, rgb, a as f32 / 255.0);
-                    self.text.px[i] = 0;
+    unsafe fn label(
+        &mut self,
+        x: f32,
+        y: f32,
+        align: f32,
+        s: &str,
+        size: f32,
+        bold: bool,
+        rgb: u32,
+    ) {
+        // Each label has a stable anchor, including changing slider values.
+        let key = (x.to_bits(), y.to_bits());
+        let pixels = (size * self.k).round() as i32;
+        if !self
+            .labels
+            .get(&key)
+            .is_some_and(|m| m.text == s && m.size == pixels && m.bold == bold)
+        {
+            let face = wide(if bold {
+                "Segoe UI Semibold"
+            } else {
+                "Segoe UI"
+            });
+            let font = CreateFontW(
+                -pixels * AA,
+                0,
+                0,
+                0,
+                if bold { 600 } else { 400 },
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                face.as_ptr(),
+            );
+            let old = SelectObject(self.tdc, font);
+            SetTextColor(self.tdc, 0xFFFFFF);
+            SetBkMode(self.tdc, 1);
+            let t: Vec<u16> = s.encode_utf16().collect();
+            let mut extent = Pt { x: 0, y: 0 };
+            GetTextExtentPoint32W(self.tdc, t.as_ptr(), t.len() as i32, &mut extent);
+            // Render only one line into a reusable coverage mask. Snap the origin
+            // to physical pixels and average coverage before blending once.
+            let width = (extent.x + AA - 1) / AA;
+            let height = (extent.y + AA - 1) / AA;
+            let mut mask = LabelMask {
+                text: s.to_owned(),
+                size: pixels,
+                bold,
+                width,
+                height,
+                pixels: Vec::new(),
+            };
+            TextOutW(self.tdc, 2 * AA, 0, t.as_ptr(), t.len() as i32);
+            GdiFlush();
+            SelectObject(self.tdc, old);
+            DeleteObject(font);
+            let stride = self.text.w as usize;
+            for dy in 0..height.min(self.text.h / AA) {
+                for dx in 0..(width + 4).min(self.text.w / AA) {
+                    let start = (dy * self.text.w + dx) as usize * AA as usize;
+                    let mut total = 0;
+                    for line in 0..AA as usize {
+                        let offset = start + line * stride;
+                        for pixel in &mut self.text.px[offset..offset + AA as usize] {
+                            total += *pixel & 255;
+                            *pixel = 0;
+                        }
+                    }
+                    if total > 0 {
+                        let a = total as f32 / (255 * AA * AA) as f32;
+                        mask.pixels.push((
+                            dx - 2,
+                            dy,
+                            ((a * 1.24 - 0.09).clamp(0., 1.) * 255.).round() as u8,
+                        ));
+                    }
                 }
             }
+            self.labels.insert(key, mask);
+        }
+        let mask = &self.labels[&key];
+        let left = (x * self.k - align * mask.width as f32).round() as i32;
+        let top = (y * self.k - mask.height as f32 * 0.5).round() as i32;
+        debug_assert!(
+            left >= 0
+                && top >= 0
+                && left + mask.width <= self.cv.w
+                && top + mask.height <= self.cv.h,
+            "{s}"
+        );
+        for &(dx, dy, a) in &mask.pixels {
+            self.cv.blend(left + dx, top + dy, rgb, a as f32 / 255.);
         }
     }
-
-    unsafe fn draw(&mut self, set: &Settings, hover: (f32, f32)) {
+    unsafe fn draw(&mut self, set: &Settings, hover: Hit) {
         self.cv.px.fill(0);
-        self.rect(0.0, 0.0, W, HG, 10.0, 0x2C2C2C);
-        self.rect(1.0, 1.0, W - 2.0, HG - 2.0, 9.0, 0x121212);
-        let side = (56.0 * self.k) as i32;
-        let (ox, oy) = ((18.0 * self.k) as i32, (16.0 * self.k) as i32);
+        self.rect(0.0, 0.0, W, HG, 17.0, 0x404853);
+        self.rect(1.0, 1.0, W - 2.0, HG - 2.0, 16.0, 0x10141B);
+        let side = (42.0 * self.k) as i32;
+        let (ox, oy) = ((18.0 * self.k) as i32, (13.0 * self.k) as i32);
         for y in 0..side {
             for x in 0..side {
                 let i = ((y * 64 / side) * 64 + x * 64 / side) as usize * 4;
@@ -283,103 +392,154 @@ impl Panel {
             }
         }
 
-        self.label(86.0, 17.0, "SnowRust", 25.0, true, WHITE);
-        self.label(
-            87.0,
-            51.0,
-            if set.paused { "Paused" } else { "Snowing" },
-            16.0,
-            false,
-            ORANGE,
-        );
-        self.label(W - 66.0, 14.0, "-", 21.0, false, WHITE);
-        self.label(W - 33.0, 13.0, "x", 22.0, false, WHITE);
-        self.rect(20.0, 84.0, W - 40.0, 1.0, 0.0, 0x41464A);
-        for (y, eng, v) in [
-            (96.0, "Snowfall", set.amount),
-            (148.0, "Wind", set.wind),
-            (280.0, "Tree height", (set.scale - 0.65) / 1.55),
-        ] {
-            self.label(24.0, y, eng, 17.0, false, WHITE);
-            let val = if y == 280.0 {
+        self.label(70., 34., 0., "SnowRust", 23., true, WHITE);
+        let (status, ink, bg) = if set.paused {
+            ("Paused", 0xFFC397, 0x392920)
+        } else {
+            ("Snowing", 0x8DE8C5, 0x17332F)
+        };
+        self.rect(198., 21., 94., 26., 13., bg);
+        self.rect(210., 31., 6., 6., 3., ink);
+        self.label(250., 34., 0.5, status, 13., true, ink);
+        for (y, h) in [(68., 190.), (268., 150.)] {
+            self.rect(20., y, W - 40., h, 14., 0x1C222C);
+        }
+        for y in [210., 369.] {
+            self.rect(EDGE, y, W - EDGE * 2., 1., 0., 0x333B48);
+        }
+        for (i, ((y, name), value)) in SLIDERS
+            .into_iter()
+            .zip([set.amount, set.wind, (set.scale - 0.65) / 1.55])
+            .enumerate()
+        {
+            let v = value.clamp(0., 1.);
+            let val = if i == 2 {
                 format!("{:.0} px", set.scale * TREE_H)
             } else {
-                format!("{:.0}%", 100.0 * v)
+                format!("{:.0}%", 100. * v)
             };
-            self.label(W - 82.0, y, &val, 16.0, true, WHITE);
-            self.rect(24.0, y + 31.0, W - 48.0, 5.0, 2.0, 0x394148);
-            self.rect(24.0, y + 31.0, (W - 48.0) * v, 5.0, 2.0, ORANGE);
-            self.rect(16.0 + (W - 48.0) * v, y + 25.0, 16.0, 16.0, 8.0, WHITE);
+            self.label(EDGE, y - 28., 0., name, 16., false, WHITE);
+            self.label(W - EDGE, y - 28., 1., &val, 15., true, 0xFFAA78);
+            let width = W - 2. * EDGE;
+            let x = EDGE + width * v;
+            self.rect(EDGE, y - 2.5, width, 5., 2.5, 0x424C5C);
+            if v > 0. {
+                self.rect(EDGE, y - 2.5, width * v, 5., 2.5, ORANGE);
+            }
+            let r = if hover == Hit::Track(i) || self.grab == i as u8 + 2 {
+                10.
+            } else {
+                8.
+            };
+            self.rect(x - r, y - r, 2. * r, 2. * r, r, WHITE);
         }
-        for (y, eng, on) in [
-            (207.0, "Snow on windows", set.on_windows),
-            (243.0, "Show tree", set.tree),
-            (336.0, "Keep tree behind windows", set.behind),
-        ] {
-            self.label(24.0, y, eng, 17.0, false, WHITE);
+        for (i, ((y, name), on)) in SWITCHES
+            .into_iter()
+            .zip([set.on_windows, set.tree, set.behind])
+            .enumerate()
+        {
+            let hot = hover == Hit::Switch(i);
+            self.label(EDGE, y, 0., name, 16., false, WHITE);
             self.rect(
-                W - 68.0,
-                y,
-                44.0,
-                23.0,
-                11.0,
-                if on { ORANGE } else { 0x475058 },
+                W - EDGE - 42.,
+                y - 11.,
+                42.,
+                22.,
+                11.,
+                match (on, hot) {
+                    (true, true) => 0xFF995F,
+                    (true, false) => ORANGE,
+                    (false, true) => 0x637184,
+                    _ => 0x475262,
+                },
             );
             self.rect(
-                if on { W - 45.0 } else { W - 66.0 },
-                y + 2.0,
-                19.0,
-                19.0,
-                9.0,
+                W - EDGE - if on { 19. } else { 39. },
+                y - 8.,
+                16.,
+                16.,
+                8.,
                 WHITE,
             );
         }
-        let hot = |x| inside(hover.0, hover.1, x, 377.0, 193.0, 42.0);
-        self.rect(
-            24.0,
-            377.0,
-            193.0,
-            42.0,
-            9.0,
-            if hot(24.0) { 0xFF913B } else { ORANGE },
-        );
-        self.label(
-            65.0,
-            387.0,
-            if set.paused { "Resume" } else { "Pause" },
-            17.0,
-            true,
-            0x111111,
-        );
-        self.rect(
-            229.0,
-            377.0,
-            193.0,
-            42.0,
-            9.0,
-            if hot(229.0) { 0x414953 } else { 0x282D32 },
-        );
-        self.label(245.0, 387.0, "Clear snowmen", 16.0, true, WHITE);
-        self.label(24.0, 436.0, "Build a snowman", 19.0, true, 0xFF995F);
-        for (i, eng) in [
-            "Sweep along a snowy edge to roll one ball.",
-            "Move off the edge before starting the next.",
-            "Gently release one ball above another.",
-            "Lift the head or drag the body to move both.",
-            "Roll a ball into a snowman to knock it down.",
-            "Ctrl + Alt + S   Pause       Ctrl + Alt + Q   Quit",
+        for (id, l, t, w, h) in BUTTONS {
+            let hot = hover == id;
+            let (x, y) = (l + w / 2., t + h / 2.);
+            if matches!(id, Hit::Close | Hit::Minimize) {
+                if hot {
+                    self.rect(
+                        l,
+                        t,
+                        w,
+                        h,
+                        8.,
+                        if id == Hit::Close { 0xBE404B } else { 0x303945 },
+                    );
+                }
+                if id == Hit::Minimize {
+                    self.rect(x - 6., y - 1., 12., 2., 1., WHITE);
+                } else {
+                    let k = self.k;
+                    for d in [-5., 5.] {
+                        self.cv.line(
+                            (x - 5.) * k,
+                            (y - d) * k,
+                            (x + 5.) * k,
+                            (y + d) * k,
+                            k,
+                            k,
+                            WHITE,
+                        );
+                    }
+                }
+            } else {
+                let primary = id == Hit::Pause;
+                let (txt, color, fill) = if primary {
+                    (
+                        if set.paused { "Resume" } else { "Pause" },
+                        0x17120F,
+                        if hot { 0xFF9A61 } else { ORANGE },
+                    )
+                } else {
+                    (
+                        "Clear snowmen",
+                        WHITE,
+                        if hot { 0x3A4555 } else { 0x28313E },
+                    )
+                };
+                self.rect(l, t, w, h, 11., fill);
+                self.label(x, y, 0.5, txt, 16., true, color);
+            }
+        }
+        self.label(24., 510., 0., "Build a snowman", 17., true, WHITE);
+        for (i, (num, line)) in [
+            ("1", "Sweep along a snowy edge to roll a ball."),
+            ("2", "Move off the edge, then roll a second ball."),
+            ("3", "Drop one onto the other. Drag the body to move."),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
-            self.label(
-                24.0,
-                468.0 + i as f32 * 24.0,
-                eng,
-                16.0,
-                false,
-                if i == 5 { GREY } else { WHITE },
-            );
+            let y = 539. + 26. * i as f32;
+            self.rect(24., y - 9., 18., 18., 6., 0x34271F);
+            self.label(33., y, 0.5, num, 12., true, 0xFFAE80);
+            self.label(52., y, 0., line, 15., false, GREY);
+        }
+        self.rect(24., 615., 400., 1., 0., 0x303844);
+        for (x, key, action) in [
+            (
+                24.,
+                "Ctrl + Alt + S",
+                if set.paused { "Resume" } else { "Pause" },
+            ),
+            (293., "Ctrl + Alt + Q", "Quit"),
+        ] {
+            self.rect(x, 631., 96., 25., 6., 0x222B37);
+            self.label(x + 48., 643.5, 0.5, key, 13., false, WHITE);
+            self.label(x + 106., 643.5, 0., action, 14., false, GREY);
+        }
+        if self.win.is_null() {
+            return;
         }
         let size = Pt {
             x: self.cv.w,
@@ -418,7 +578,7 @@ impl Panel {
             return false;
         }
         if IsIconic(self.win) != 0 {
-            self.last = 0;
+            self.last = None;
             return true;
         }
         let mut m = Pt { x: 0, y: 0 };
@@ -429,30 +589,24 @@ impl Panel {
             (m.x - self.pos.x) as f32 / self.k,
             (m.y - self.pos.y) as f32 / self.k,
         );
-        if down && !self.was && over {
-            if inside(x, y, W - 36.0, 6.0, 30.0, 30.0) {
-                set.quit = true;
-            } else if inside(x, y, W - 70.0, 6.0, 30.0, 30.0) {
-                ShowWindow(self.win, 6);
-            } else if inside(x, y, 16.0, 118.0, W - 32.0, 26.0) {
-                self.grab = 2;
-            } else if inside(x, y, 16.0, 170.0, W - 32.0, 26.0) {
-                self.grab = 3;
-            } else if (203.0..236.0).contains(&y) {
-                set.on_windows = !set.on_windows;
-            } else if (239.0..272.0).contains(&y) {
-                set.tree = !set.tree;
-            } else if inside(x, y, 16.0, 302.0, W - 32.0, 26.0) {
-                self.grab = 4;
-            } else if (331.0..364.0).contains(&y) {
-                set.behind = !set.behind;
-            } else if inside(x, y, 24.0, 377.0, 193.0, 42.0) {
-                set.paused = !set.paused;
-            } else if inside(x, y, 229.0, 377.0, 193.0, 42.0) {
-                set.clear = true;
-            } else if y < 90.0 {
-                self.grab = 1;
-                self.off = (m.x - self.pos.x, m.y - self.pos.y);
+        let hover = if over { target(x, y) } else { Hit::None };
+        if down && !self.was {
+            match hover {
+                Hit::Close => set.quit = true,
+                Hit::Minimize => {
+                    ShowWindow(self.win, 6);
+                }
+                Hit::Track(i) => self.grab = i as u8 + 2,
+                Hit::Switch(0) => set.on_windows = !set.on_windows,
+                Hit::Switch(1) => set.tree = !set.tree,
+                Hit::Switch(2) => set.behind = !set.behind,
+                Hit::Pause => set.paused = !set.paused,
+                Hit::Clear => set.clear = true,
+                Hit::Title => {
+                    self.grab = 1;
+                    self.off = (m.x - self.pos.x, m.y - self.pos.y);
+                }
+                _ => {}
             }
         }
         if !down {
@@ -473,29 +627,21 @@ impl Panel {
             _ => {}
         }
 
-        let hover = if over && y > 377.0 && y < 419.0 {
-            if x < 222.0 {
-                1
-            } else {
-                2
-            }
-        } else {
-            0
-        };
-        let state = 1
-            + (set.amount * 1000.0) as u64
-            + (set.wind * 1000.0) as u64 * 1001
-            + (set.on_windows as u64) * 3_000_000
-            + (set.paused as u64) * 7_000_000
-            + (set.tree as u64) * 44_000_000
-            + hover * 11_000_000
-            + (self.pos.x + 9999) as u64 * 100_000_000
-            + (self.pos.y + 9999) as u64 * 10_000_000_000_000;
-        let ext = ((set.scale * 1000.0) as u32, set.behind);
-        if state != self.last || ext != self.extra {
-            self.extra = ext;
-            self.last = state;
-            self.draw(set, if hover > 0 { (x, y) } else { (-1.0, -1.0) });
+        let state = (
+            [
+                set.amount.to_bits(),
+                set.wind.to_bits(),
+                set.scale.to_bits(),
+            ],
+            [set.on_windows, set.paused, set.tree, set.behind],
+            hover,
+            self.pos.x,
+            self.pos.y,
+            self.grab,
+        );
+        if self.last != Some(state) {
+            self.last = Some(state);
+            self.draw(set, hover);
         }
         true
     }
@@ -535,5 +681,85 @@ fn interactive_targets_do_not_take_focus() {
         assert_ne!(WindowFromPoint(Pt { x: 135, y: 161 }), targets.hwnd);
         targets.hide();
         assert_eq!(old, GetForegroundWindow());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn panel_targets_match_rendered_controls() {
+    for (id, x, y, w, h) in BUTTONS {
+        assert_eq!(target(x + w / 2., y + h / 2.), id);
+    }
+    for (i, (y, _)) in SLIDERS.into_iter().enumerate() {
+        for v in [0., 0.5, 1.] {
+            let x = EDGE + v * (W - 2. * EDGE);
+            assert_eq!(target(x, y), Hit::Track(i));
+            assert_eq!(slide(x), v);
+        }
+    }
+    for (i, (y, _)) in SWITCHES.into_iter().enumerate() {
+        assert_eq!(target(W - EDGE - 10., y), Hit::Switch(i));
+    }
+    assert_eq!(target(W / 2., 456.), Hit::None);
+}
+#[cfg(test)]
+#[test]
+#[ignore = "render panel previews"]
+fn render_panel() {
+    std::fs::create_dir_all("target").unwrap();
+    unsafe {
+        for (index, k) in [1., 1.25, 1.5, 2.].into_iter().enumerate() {
+            let (w, h) = ((W * k) as i32, (HG * k) as i32);
+            let (dc, cv) = surface(w, h);
+            let (tdc, text) = surface(w * AA, (48. * k).ceil() as i32 * AA);
+            let mut p = Panel {
+                labels: HashMap::new(),
+                win: null_mut(),
+                cv,
+                text,
+                dc,
+                tdc,
+                k,
+                pos: Pt { x: 0, y: 0 },
+                was: false,
+                grab: 0,
+                off: (0, 0),
+                last: None,
+            };
+            let mut set = Settings {
+                amount: match index {
+                    1 => 1.,
+                    3 => 0.91,
+                    _ => 0.4,
+                },
+                wind: if index == 1 { 0. } else { 0.25 },
+                on_windows: index != 1,
+                paused: index == 1,
+                clear: false,
+                quit: false,
+                tree: true,
+                scale: if index == 1 || index == 3 { 2.2 } else { 1.35 },
+                behind: true,
+            };
+            p.draw(&set, Hit::None);
+            let first = p.cv.px.to_vec();
+            let entries = p.labels.len();
+            let saved = set.amount;
+            for v in [0., 0.09, 0.99, 1.] {
+                set.amount = v;
+                p.draw(&set, Hit::Track(0));
+                let start = (140. * k) as usize * w as usize;
+                assert_eq!(&first[start..], &p.cv.px[start..]);
+            }
+            set.amount = saved;
+            p.draw(&set, Hit::None);
+            assert_eq!(entries, p.labels.len());
+            assert!(first == p.cv.px);
+            std::fs::write(
+                format!("target/ui{index}.raw"),
+                std::slice::from_raw_parts(p.cv.px.as_ptr() as *const u8, (w * h * 4) as usize),
+            )
+            .unwrap();
+        }
     }
 }
