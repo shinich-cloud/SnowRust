@@ -370,7 +370,70 @@ impl Panel {
             self.cv.blend(left + dx, top + dy, rgb, a as f32 / 255.);
         }
     }
+    unsafe fn sliders(&mut self, set: &Settings, hover: Hit, only: Option<usize>) {
+        for (i, ((y, name), value)) in SLIDERS
+            .into_iter()
+            .zip([set.amount, set.wind, (set.scale - 0.65) / 1.55])
+            .enumerate()
+        {
+            if only.is_some_and(|j| i != j) {
+                continue;
+            }
+            let v = value.clamp(0., 1.);
+            let val = if i == 2 {
+                format!("{:.0} px", set.scale * TREE_H)
+            } else {
+                format!("{:.0}%", 100. * v)
+            };
+            self.label(EDGE, y - 28., 0., name, 16., false, WHITE);
+            self.label(W - EDGE, y - 28., 1., &val, 15., true, 0xFFAA78);
+            let width = W - 2. * EDGE;
+            let x = EDGE + width * v;
+            self.rect(EDGE, y - 2.5, width, 5., 2.5, 0x424C5C);
+            if v > 0. {
+                self.rect(EDGE, y - 2.5, width * v, 5., 2.5, ORANGE);
+            }
+            let r = if hover == Hit::Track(i) || self.grab == i as u8 + 2 {
+                10.
+            } else {
+                8.
+            };
+            self.rect(x - r, y - r, 2. * r, 2. * r, r, WHITE);
+        }
+    }
     unsafe fn draw(&mut self, set: &Settings, hover: Hit) {
+        let values = [
+            set.amount.to_bits(),
+            set.wind.to_bits(),
+            set.scale.to_bits(),
+        ];
+        let flags = [set.on_windows, set.paused, set.tree, set.behind];
+        let state = (values, flags, hover, self.pos.x, self.pos.y, self.grab);
+        if self.last == Some(state) {
+            return;
+        }
+        let old = self.last.replace(state);
+        if let Some((prev, buttons, old_hover, _, _, grab)) = old {
+            if buttons == flags && old_hover == hover && grab == self.grab {
+                // The rest of the panel remains in its DIB, even when moving the window.
+                for (i, (y, _)) in SLIDERS.iter().copied().enumerate() {
+                    if prev[i] == values[i] {
+                        continue;
+                    }
+                    let stride = self.cv.w as usize;
+                    let x0 = (27. * self.k).round() as usize;
+                    let x1 = stride - x0;
+                    let y0 = ((y - 43.) * self.k).round() as usize;
+                    let y1 = ((y + 12.) * self.k).round() as usize;
+                    for row in y0..y1 {
+                        self.cv.px[row * stride + x0..row * stride + x1].fill(0xff1c222c);
+                    }
+                    self.sliders(set, hover, Some(i));
+                }
+                self.present();
+                return;
+            }
+        }
         self.cv.px.fill(0);
         self.rect(0.0, 0.0, W, HG, 17.0, 0x404853);
         self.rect(1.0, 1.0, W - 2.0, HG - 2.0, 16.0, 0x10141B);
@@ -407,32 +470,7 @@ impl Panel {
         for y in [210., 369.] {
             self.rect(EDGE, y, W - EDGE * 2., 1., 0., 0x333B48);
         }
-        for (i, ((y, name), value)) in SLIDERS
-            .into_iter()
-            .zip([set.amount, set.wind, (set.scale - 0.65) / 1.55])
-            .enumerate()
-        {
-            let v = value.clamp(0., 1.);
-            let val = if i == 2 {
-                format!("{:.0} px", set.scale * TREE_H)
-            } else {
-                format!("{:.0}%", 100. * v)
-            };
-            self.label(EDGE, y - 28., 0., name, 16., false, WHITE);
-            self.label(W - EDGE, y - 28., 1., &val, 15., true, 0xFFAA78);
-            let width = W - 2. * EDGE;
-            let x = EDGE + width * v;
-            self.rect(EDGE, y - 2.5, width, 5., 2.5, 0x424C5C);
-            if v > 0. {
-                self.rect(EDGE, y - 2.5, width * v, 5., 2.5, ORANGE);
-            }
-            let r = if hover == Hit::Track(i) || self.grab == i as u8 + 2 {
-                10.
-            } else {
-                8.
-            };
-            self.rect(x - r, y - r, 2. * r, 2. * r, r, WHITE);
-        }
+        self.sliders(set, hover, None);
         for (i, ((y, name), on)) in SWITCHES
             .into_iter()
             .zip([set.on_windows, set.tree, set.behind])
@@ -538,6 +576,10 @@ impl Panel {
             self.label(x + 48., 643.5, 0.5, key, 13., false, WHITE);
             self.label(x + 106., 643.5, 0., action, 14., false, GREY);
         }
+        self.present();
+    }
+
+    unsafe fn present(&self) {
         if self.win.is_null() {
             return;
         }
@@ -579,6 +621,7 @@ impl Panel {
         }
         if IsIconic(self.win) != 0 {
             self.last = None;
+            self.grab = 0;
             return true;
         }
         let mut m = Pt { x: 0, y: 0 };
@@ -609,9 +652,6 @@ impl Panel {
                 _ => {}
             }
         }
-        if !down {
-            self.grab = 0;
-        }
         self.was = down;
         match self.grab {
             1 => {
@@ -627,23 +667,55 @@ impl Panel {
             _ => {}
         }
 
-        let state = (
-            [
-                set.amount.to_bits(),
-                set.wind.to_bits(),
-                set.scale.to_bits(),
-            ],
-            [set.on_windows, set.paused, set.tree, set.behind],
-            hover,
-            self.pos.x,
-            self.pos.y,
-            self.grab,
-        );
-        if self.last != Some(state) {
-            self.last = Some(state);
-            self.draw(set, hover);
+        if !down {
+            self.grab = 0;
         }
+        let hover = match self.grab {
+            2..=4 => Hit::Track(self.grab as usize - 2),
+            1 => Hit::Title,
+            _ => hover,
+        };
+        self.draw(set, hover);
         true
+    }
+    pub fn dragging(&self) -> bool {
+        self.grab != 0
+    }
+    // Keep pointer feedback independent of the slower desktop animation.
+    pub unsafe fn wait(&mut self, set: &mut Settings, start: Instant, period: u64) {
+        let budget = Duration::from_millis(period);
+        let mut sampled = start;
+        loop {
+            let remaining = budget.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return;
+            }
+            let wait = if self.dragging() {
+                Duration::from_millis(6)
+                    .saturating_sub(sampled.elapsed())
+                    .min(remaining)
+            } else {
+                remaining
+            };
+            // Return to the message pump on mouse presses, releases or keyboard input.
+            if !wait.is_zero()
+                && MsgWaitForMultipleObjectsEx(0, null(), wait.as_millis().max(1) as u32, 0x0005, 0)
+                    != 258
+            {
+                return;
+            }
+            if !self.dragging() || start.elapsed() >= budget {
+                return;
+            }
+            sampled = Instant::now();
+            if !self.update(set) {
+                set.quit = true;
+                return;
+            }
+            if !self.dragging() || set.quit {
+                return;
+            }
+        }
     }
 }
 #[cfg(test)]
@@ -742,6 +814,25 @@ fn render_panel() {
                 behind: true,
             };
             p.draw(&set, Hit::None);
+            for i in 0..3 {
+                p.grab = i as u8 + 2;
+                let saved = (set.amount, set.wind, set.scale);
+                for v in [0., 0.01, 0.55, 1., 0.97, 0.] {
+                    match i {
+                        0 => set.amount = v,
+                        1 => set.wind = v,
+                        _ => set.scale = 0.65 + v * 1.55,
+                    }
+                    p.draw(&set, Hit::Track(i));
+                    let fast = p.cv.px.to_vec();
+                    p.last = None;
+                    p.draw(&set, Hit::Track(i));
+                    assert!(fast == p.cv.px, "mismatch scale={k} slider={i} value={v}");
+                }
+                (set.amount, set.wind, set.scale) = saved;
+            }
+            p.grab = 0;
+            p.draw(&set, Hit::None);
             let first = p.cv.px.to_vec();
             let entries = p.labels.len();
             let saved = set.amount;
@@ -760,6 +851,60 @@ fn render_panel() {
                 std::slice::from_raw_parts(p.cv.px.as_ptr() as *const u8, (w * h * 4) as usize),
             )
             .unwrap();
+        }
+    }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "measure slider repaint time in release mode"]
+fn slider_benchmark() {
+    unsafe {
+        let (dc, cv) = surface(448, 672);
+        let (tdc, text) = surface(448 * AA, 48 * AA);
+        let mut p = Panel {
+            win: null_mut(),
+            cv,
+            text,
+            labels: HashMap::new(),
+            dc,
+            tdc,
+            k: 1.,
+            pos: Pt { x: 0, y: 0 },
+            was: false,
+            grab: 0,
+            off: (0, 0),
+            last: None,
+        };
+        let mut set = Settings {
+            amount: 0.4,
+            wind: 0.25,
+            on_windows: true,
+            paused: false,
+            clear: false,
+            quit: false,
+            tree: true,
+            scale: 1.35,
+            behind: true,
+        };
+        for i in 0..3 {
+            p.grab = i as u8 + 2;
+            p.draw(&set, Hit::Track(i));
+            let start = Instant::now();
+            for n in 0..120 {
+                let v = (n as f32 / 60. - 1.).abs();
+                match i {
+                    0 => set.amount = v,
+                    1 => set.wind = v,
+                    _ => set.scale = 0.65 + 1.55 * v,
+                }
+                p.draw(&set, Hit::Track(i));
+                std::hint::black_box(&p.cv.px);
+            }
+            println!(
+                "{} {:.3} ms",
+                SLIDERS[i].1,
+                start.elapsed().as_secs_f64() * 1000. / 120.
+            );
         }
     }
 }

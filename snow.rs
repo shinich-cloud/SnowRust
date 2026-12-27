@@ -1516,13 +1516,17 @@ fn main() {
                 sweep = Sweep::default();
                 rub.reset();
                 tree.grab = None;
-                thread::sleep(Duration::from_millis(if hidden {
-                    180
-                } else if fg == panel.win {
-                    30
-                } else {
-                    55
-                }));
+                panel.wait(
+                    &mut set,
+                    start,
+                    if hidden {
+                        180
+                    } else if fg == panel.win {
+                        30
+                    } else {
+                        55
+                    },
+                );
                 continue;
             }
             if frame % 6 == 0 {
@@ -2123,7 +2127,8 @@ fn main() {
             };
             UpdateLayeredWindow(win, null_mut(), &zero, &size, dc, &zero, 0, &blend, 2);
             // Reduce full-screen copies when only the slow snowfall is moving.
-            let busy = rolling.is_some()
+            let busy = panel.dragging()
+                || rolling.is_some()
                 || start < active_until
                 || balls.iter().any(|b| b.join > 0 && b.join < 42)
                 || !slips.is_empty()
@@ -2139,11 +2144,7 @@ fn main() {
             } else {
                 42
             };
-            let wait = Duration::from_millis(period).saturating_sub(start.elapsed());
-            // Wake on a mouse press/release even during the low-power cadence.
-            if !wait.is_zero() {
-                MsgWaitForMultipleObjectsEx(0, null(), wait.as_millis() as u32, 0x0004, 0);
-            }
+            panel.wait(&mut set, start, period);
         }
     }
 }

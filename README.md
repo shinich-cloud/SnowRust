@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="snowrust-cover.png" width="100%" alt="SnowRust for Windows 11 x64 — interactive snow for your desktop">
-  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.1">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
+  <img src="snowrust-cover-12-0-2.png" width="100%" alt="SnowRust for Windows 11 x64 — interactive snow for your desktop">
+  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.2">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
 </div>
 
-## SnowRust 12.0.1
+## SnowRust 12.0.2
 
 Snow gathers on window ledges and pine branches as you work. Minimize a window to watch its snow slide off, shake the tree to scatter flakes, or roll a snowball with your pointer.
 
-<img src="snowrust-panel-12-0-1.png" width="100%" alt="SnowRust 12.0.1 settings alongside two snowmen and a decorated tree with snow on its branches">
+<img src="snowrust-panel-12-0-1.png" width="100%" alt="SnowRust 12.0.2 settings alongside two snowmen and a decorated tree with snow on its branches">
 
-<sub>Rendered with SnowRust 12.0.1. The mountain wallpaper is for this preview only.</sub>
+<sub>Rendered with SnowRust 12.0.2. The mountain wallpaper is for this preview only.</sub>
 
 ## Quick start
 
@@ -60,6 +60,8 @@ The badge beside **SnowRust** shows whether the scene is running or paused. Each
 
 ## Performance
 
+Dragging a slider updates its row independently of the snowfall frame rate, even while the scene is paused.
+
 The simulation runs at 120 Hz. The overlay targets 24 FPS during quiet snowfall, 60 FPS for motion and up to 120 FPS while you drag or roll. A detected full-screen app hides the overlay and suspends the simulation after about a quarter of a second. Restoring the desktop resumes the scene. Windowed games may keep the overlay active.
 
 ## Troubleshooting
@@ -82,6 +84,8 @@ Use stable Rust with Cargo on Windows x64. For the MSVC toolchain, install Visua
 cargo test --locked
 # Check label stability at 100%, 125%, 150% and 200% scale
 cargo test --locked render_panel -- --ignored
+# Measure panel drawing time without desktop compositing
+cargo test --release --locked slider_benchmark -- --ignored --nocapture
 # Optional hit-test on an interactive Windows desktop
 cargo test --locked interactive_targets -- --ignored
 cargo build --release --locked
