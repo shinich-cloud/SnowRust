@@ -11,7 +11,7 @@ The redesigned panel groups snow and tree controls separately. The status badge 
 
 Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an earlier version is running, close it first with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Q</kbd>.
 
-<img src="snowrust-desktop.png" width="100%" alt="SnowRust 12.0.1 settings alongside two snowmen and a decorated tree with snow on its branches">
+<img src="snowrust-panel-12-0-1.png" width="100%" alt="SnowRust 12.0.1 settings alongside two snowmen and a decorated tree with snow on its branches">
 
 <sub>Rendered with SnowRust 12.0.1. The mountain wallpaper is for this preview only.</sub>
 
