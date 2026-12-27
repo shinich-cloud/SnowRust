@@ -1,0 +1,16 @@
+[package]
+name = "snowrust"
+version = "9.0.0"
+edition = "2021"
+rust-version = "1.70"
+
+[[bin]]
+name = "SnowRust"
+path = "snow.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+

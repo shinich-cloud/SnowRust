@@ -1,0 +1,716 @@
+use super::*;
+
+pub(super) const HZ: f32 = 120.0;
+pub(super) const DT: f32 = 30.0 / HZ; // velocities in pixels per 1/30 second
+pub(super) const MAXR: f32 = 19.0;
+pub(super) const SEED: f32 = 6.5;
+pub(super) const TREE_H: f32 = 140.0;
+const PACK: f32 = 0.78;
+pub(super) const AIR: usize = usize::MAX;
+
+#[derive(Default)]
+pub(super) struct Clock {
+    credit: f64,
+}
+impl Clock {
+    pub fn steps(&mut self, elapsed: f64) -> usize {
+        self.credit += elapsed.min(0.075) * HZ as f64;
+        let n = (self.credit + 1e-9).floor();
+        self.credit -= n;
+        n as usize
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Weather {
+    pub flakes: Vec<Flake>,
+    time: f64,
+    credit: f32,
+    spread: f32,
+    pub wind: f32,
+}
+impl Weather {
+    pub fn advance(&mut self, amount: f32, gust: f32, width: f32, height: f32, rng: &mut Rng) {
+        self.time += 1.0 / HZ as f64;
+        let t = (self.time % 6283.185307179586) as f32;
+        self.wind =
+            gust * (1.5 * (0.34 * t).sin() + 0.74 * (0.91 * t).sin() + 0.35 * (1.63 * t).cos());
+        let limit = (amount * FLAKES as f32).round() as usize;
+        // Continuous flux. Existing flakes finish their descent after a slider change.
+        let ramp = 0.13 + 0.87 * ease((self.time / 10.0) as f32);
+        let flux = limit as f32 * 69.0 / height.max(300.0);
+        if self.flakes.len() >= limit {
+            self.credit = 0.0;
+        } else {
+            self.credit += flux * ramp / HZ;
+        }
+        while self.credit >= 1.0 && self.flakes.len() < limit {
+            self.credit -= 1.0;
+            self.spread = spread(self.spread);
+            let r = 0.54 + 1.04 * rng.f().powi(2);
+            self.flakes.push(Flake {
+                x: ((self.spread + rng.f() * 0.06) % 1.0) * width,
+                y: -r - rng.f() * 5.0,
+                r,
+                p: rng.f() * std::f32::consts::TAU,
+                vx: self.wind,
+                vy: 0.8 + 0.52 * r,
+            });
+        }
+        for f in &mut self.flakes {
+            let phase = t * (0.82 + f.p * 0.11) + f.p;
+            let drift = (t * 0.77 + f.x * 0.005 + f.y * 0.011).sin();
+            let air =
+                self.wind * (1.0 + 0.25 * drift) + 0.36 * phase.sin() + 0.16 * (phase * 2.1).cos();
+            let terminal = 1.18 + 1.34 * f.r + 0.19 * (phase * 1.7).sin() + 0.14 * drift;
+            // Drag approaches terminal speed, with slower response for heavier crystals.
+            f.vx += (air - f.vx) * DT / (4.0 + 5.0 * f.r);
+            f.vy += (terminal - f.vy) * DT / (3.0 + 3.0 * f.r);
+            f.x = (f.x + DT * f.vx).rem_euclid(width);
+            f.y += DT * f.vy;
+        }
+    }
+
+    pub fn settle(
+        &mut self,
+        surf: &[Surface],
+        heaps: &mut HashMap<usize, Vec<f32>>,
+        rng: &mut Rng,
+        floor: f32,
+        tree: Option<&mut Tree>,
+    ) {
+        let mut tree = tree;
+        self.flakes.retain(|f| {
+            let bottom = f.y + f.r;
+            let old = bottom - DT * f.vy;
+            if let Some(t) = tree.as_deref_mut() {
+                if t.catch(f.x, bottom, old) {
+                    return false;
+                }
+            }
+            for (i, s) in surf.iter().enumerate() {
+                if bottom < s.y - MAXH
+                    || old > s.y
+                    || f.x < s.l
+                    || f.x >= s.r
+                    || !visible(surf, i, f.x)
+                {
+                    continue;
+                }
+                let Some(h) = heaps.get_mut(&s.key) else {
+                    continue;
+                };
+                let top = s.y - depth(s, h, f.x);
+                if old <= top && bottom >= top && (s.key == 0 || rng.f() < 0.45) {
+                    let c = ((f.x - s.l) / STEP).round() as usize;
+                    let col = c.min(h.len() - 1);
+                    // Broader, wind-shaped ridges build where crystals land, tapering near capacity.
+                    let ridge = 18.5 + 1.8 * (f.x / 55.0).sin() + 1.1 * (f.x / 17.0).cos();
+                    let fill = (1.0 - (h[col] / ridge).powi(3)).max(0.0);
+                    let mass = (3.6 + f.r * 6.2) * fill * if s.key == 0 { 1.0 } else { 1.6 };
+                    for d in -3i32..=3 {
+                        let k = (col as i32 + d * 2).clamp(0, h.len() as i32 - 1) as usize;
+                        deposit(h, k, mass * (4 - d.abs()) as f32 / 16.0);
+                    }
+                    return false;
+                }
+            }
+            bottom < floor
+        });
+    }
+}
+
+pub(super) fn depth(s: &Surface, h: &[f32], x: f32) -> f32 {
+    if h.is_empty() || x < s.l || x >= s.r {
+        return 0.0;
+    }
+    let p = (x - s.l) / STEP;
+    let c = p as usize;
+    let at = |i: usize| h[i.min(h.len() - 1)];
+    let edge = ((x - s.l).min(s.r - x) / 14.0).clamp(0.0, 1.0).sqrt();
+    edge * smooth(
+        at(c.saturating_sub(1)),
+        at(c),
+        at(c + 1),
+        at(c + 2),
+        p.fract(),
+    )
+    .min(MAXH)
+}
+
+pub(super) fn deposit(h: &mut [f32], c: usize, amount: f32) {
+    if h.is_empty() {
+        return;
+    }
+    // A visible flake represents a small patch of powder. Preserve mass at the edges.
+    let last = h.len() - 1;
+    for (i, weight) in [1.0, 4.0, 6.0, 4.0, 1.0].into_iter().enumerate() {
+        let k = (c + i).saturating_sub(2).min(last);
+        h[k] = (h[k] + amount * weight / 16.0).min(MAXH);
+    }
+}
+
+pub(super) fn grow(r: f32, eaten: f32) -> f32 {
+    (r * r + eaten * PACK / std::f32::consts::PI)
+        .sqrt()
+        .min(MAXR)
+}
+
+// The rolling contact patch sweeps out an area, measured in pixels squared.
+// Never harvest more powder than fits on the sphere, even on repeated passes.
+pub(super) fn collect_snow(b: &mut Ball, s: &Surface, h: &mut [f32], distance: f32) {
+    if distance < 0.001 || b.r >= MAXR || b.x < s.l || b.x >= s.r {
+        return;
+    }
+    let mut capacity = (MAXR * MAXR - b.r * b.r) * std::f32::consts::PI / PACK;
+    let mut area = 0.0;
+    let patch = (b.r * 0.62).max(STEP * 1.5);
+    let i = ((b.x - s.l) / STEP) as usize;
+    let n = (patch / STEP).ceil() as usize + 1;
+    for k in i.saturating_sub(n)..(i + n + 1).min(h.len()) {
+        let d = ((s.l + k as f32 * STEP - b.x) / patch).abs();
+        let take =
+            (h[k] - 0.18).max(0.0) * (1.0 - (-1.16 * distance * (1.0 - d).max(0.0) / patch).exp());
+        let a = (take * STEP).min(capacity);
+        h[k] -= a / STEP;
+        area += a;
+        capacity -= a;
+    }
+    b.r = grow(b.r, area);
+}
+
+pub(super) fn seed(s: &Surface, h: &mut [f32], x: f32, id: u32) -> Option<Ball> {
+    let c = ((x - s.l) / STEP) as usize;
+    let range = c.saturating_sub(6)..(c + 7).min(h.len());
+    let available = range.clone().map(|k| h[k] * STEP).sum::<f32>();
+    let area = SEED * SEED * std::f32::consts::PI / PACK;
+    if available < area * 0.38 {
+        return None;
+    }
+    let fraction = (area / available).min(0.91);
+    for k in range {
+        h[k] *= 1.0 - fraction;
+    }
+    let r = grow(0.0, available * fraction);
+    Some(Ball {
+        id,
+        x,
+        y: s.y - depth(s, h, x) - r,
+        r,
+        on: s.key,
+        style: 0,
+        ..Ball::default()
+    })
+}
+
+pub(super) fn drive(b: &mut Ball, mx: f32) {
+    // Damped force with a finite acceleration. A larger ball takes longer to turn.
+    let accel = ((mx - b.x) * 0.41 - b.vx * 1.14).clamp(-3.35, 3.35);
+    b.vx = (b.vx + DT * accel * (10.0 / b.r).clamp(0.55, 1.4)).clamp(-11.0, 11.0);
+}
+
+pub(super) fn brake(v: f32, slope: f32, powder: f32, r: f32) -> f32 {
+    let v = v + DT * 0.74 * slope / (1.0 + slope * slope);
+    let drag = 0.065 + 0.009 * powder.min(12.0) + v.abs() * 0.019;
+    v.signum() * (v.abs() - DT * drag * (11.0 / r).sqrt()).max(0.0)
+}
+
+pub(super) fn gaze(b: &mut Ball, mx: f32, my: f32) {
+    let (dx, dy) = (mx - b.x, b.y - my);
+    let scale = (dx * dx + dy * dy + (b.r * 1.4).powi(2)).sqrt();
+    let follow = ease(dy / (b.r * 0.43));
+    let k = 1.0 - (-18.0 / HZ).exp();
+    b.look_x += (follow * dx / scale - b.look_x) * k;
+    b.look_y += (follow * dy / scale - b.look_y) * k;
+}
+
+pub(super) const TIERS: [(f32, f32, f32); 4] = [
+    (15.4, 57.4, 40.6),
+    (43.4, 85.4, 32.9),
+    (71.4, 109.2, 25.9),
+    (96.6, 130.2, 18.2),
+];
+pub(super) fn tree_half(up: f32) -> f32 {
+    let mut width: f32 = if (0.0..19.0).contains(&up) { 5.6 } else { 0.0 };
+    for (lo, hi, w) in TIERS {
+        if up >= lo && up < hi {
+            width = f32::max(width, w * (hi - up) / (hi - lo));
+        }
+    }
+    if (126.0..=TREE_H).contains(&up) {
+        width = f32::max(width, 6.0);
+    }
+    width
+}
+#[derive(Default)]
+pub(super) struct Tree {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub bend: f32,
+    pub speed: f32,
+    pub load: [f32; 8],
+    pub grab: Option<(f32, f32)>,
+}
+impl Tree {
+    pub fn axis(&self, up: f32) -> f32 {
+        self.x + self.bend * (up / TREE_H).powi(2)
+    }
+    pub fn hit(&self, x: f32, y: f32) -> bool {
+        let u = self.y - y;
+        (self.axis(u) - x).abs() < tree_half(u)
+    }
+    fn catch(&mut self, x: f32, y: f32, old: f32) -> bool {
+        if (x - self.x).abs() > 56.0 || self.y - y > TREE_H || y > self.y {
+            return false;
+        }
+        for (i, (lo, hi, w)) in TIERS.into_iter().enumerate().rev() {
+            let d = x - self.axis(self.y - y);
+            let top = self.y - hi + d.abs() * (hi - lo) / w;
+            if d.abs() < w && old <= top && y >= top {
+                let idx = 2 * i + usize::from(d > 0.0);
+                if self.load[idx] >= 1.0 {
+                    return false;
+                }
+                self.load[idx] = (self.load[idx] + 0.11).min(1.0);
+                return true;
+            }
+        }
+        false
+    }
+    pub fn step(&mut self, mx: f32, my: f32, floor: f32, sw: f32, wind: f32) {
+        let prev = self.vx;
+        if let Some((ox, oy)) = self.grab {
+            let x = (mx + ox).clamp(43.0, sw - 43.0);
+            let y = (my + oy).clamp(TREE_H.min(floor), floor);
+            self.vx += ((x - self.x) / DT - self.vx) * 0.27;
+            self.vy += ((y - self.y) / DT - self.vy) * 0.27;
+            self.vx = self.vx.clamp(-12.0, 12.0);
+            self.vy = self.vy.clamp(-14.0, 14.0);
+            self.x = x;
+            self.y = y;
+        } else {
+            self.vy = (self.vy + 0.93 * DT).min(25.0);
+            self.x += self.vx * DT;
+            self.y += self.vy * DT;
+            if self.x < 43.0 || self.x > sw - 43.0 {
+                self.x = self.x.clamp(43.0, sw - 43.0);
+                self.vx *= -0.21;
+            }
+            if self.y >= floor {
+                self.y = floor;
+                if self.vy > 4.0 {
+                    self.speed += 0.33 * self.vy;
+                    self.vy *= -0.13;
+                } else {
+                    self.vy = 0.0;
+                }
+                self.vx = self.vx.signum() * (self.vx.abs() - DT * 0.81).max(0.0);
+            }
+        }
+        self.speed +=
+            DT * (0.38 * wind - 0.118 * self.bend - 0.26 * self.speed) - (self.vx - prev) * 0.46;
+        self.speed = self.speed.clamp(-10.0, 10.0);
+        self.bend = (self.bend + DT * self.speed).clamp(-20.0, 20.0);
+    }
+    pub fn impact(&mut self, b: &mut Ball, held: bool) -> bool {
+        let up = self.y - b.y;
+        if up < -b.r || up > TREE_H + b.r || (b.x - self.x).abs() > 65.0 + b.r {
+            return false;
+        }
+        // Sample the outline across the ball's vertical extent, including branch tips.
+        let side = if b.x < self.axis(up) { -1.0 } else { 1.0 };
+        let mut overlap = 0.0f32;
+        let mut contact = 0.0;
+        for k in -10..=10 {
+            let dy = b.r * k as f32 * 0.1;
+            let u = up + dy;
+            let half = tree_half(u);
+            if half <= 0.0 {
+                continue;
+            }
+            let pen = half + (b.r * b.r - dy * dy).max(0.0).sqrt() - (b.x - self.axis(u)) * side;
+            if pen > overlap {
+                overlap = pen;
+                contact = u;
+            }
+        }
+        if overlap <= 0.0 {
+            return false;
+        }
+        let closing = ((self.vx - b.vx) * side).max(0.0);
+        let impulse = closing + 0.28 * (b.vy - self.vy).max(0.0);
+        let mass = (b.r / 14.0).powi(2);
+        if self.grab.is_none() {
+            self.vx = (self.vx - side * impulse * mass * 0.12).clamp(-10.0, 10.0);
+        }
+        self.speed -= side * impulse * mass * 0.52 * (0.23 + contact / TREE_H);
+        if !held {
+            b.x += side * overlap;
+            b.vx += side * closing * 1.19;
+            if b.vy > 2.0 {
+                b.vy *= 0.62;
+            }
+        }
+        impulse > 12.0
+    }
+    pub fn shed(&mut self, puffs: &mut Vec<Puff>, rng: &mut Rng) {
+        if self.speed.abs() < 2.1 {
+            return;
+        }
+        for (i, (lo, _, w)) in TIERS.into_iter().enumerate() {
+            for j in 0..2 {
+                let idx = 2 * i + j;
+                if self.load[idx] < 0.08 {
+                    continue;
+                }
+                let side = if j == 0 { -1.0 } else { 1.0 };
+                let x = self.axis(lo) + side * w * 0.82;
+                for _ in 0..(self.load[idx] * 6.0).ceil() as usize {
+                    puffs.push(Puff {
+                        x,
+                        y: self.y - lo,
+                        vx: side * (rng.f() + 0.5) + self.vx * 0.35,
+                        vy: -rng.f() * 1.4,
+                        life: 22,
+                    });
+                }
+                self.load[idx] = 0.0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn floor() -> Surface {
+        Surface {
+            key: 0,
+            l: 0.0,
+            r: 1920.0,
+            y: 1032.0,
+            bottom: 1032.0,
+        }
+    }
+    #[test]
+    fn framerate_and_stall() {
+        for fps in [30, 60, 90, 120, 144, 165, 240] {
+            let mut c = Clock::default();
+            let steps: usize = (0..fps * 10).map(|_| c.steps(1.0 / fps as f64)).sum();
+            assert_eq!(steps, 1200);
+            assert!(c.steps(60.0) <= 9);
+        }
+    }
+    #[test]
+    fn no_initial_blanket_and_gradual_accumulation() {
+        let ground = [floor()];
+        let mut piles = HashMap::from([(0, vec![0.0; len_of(&ground[0])])]);
+        let mut w = Weather::default();
+        let mut rng = Rng(12345);
+        assert!(w.flakes.is_empty());
+        for i in 1..=120 * 120 {
+            w.advance(0.4, 0.25, 1920.0, 1080.0, &mut rng);
+            w.settle(&ground, &mut piles, &mut rng, 1032.0, None);
+            if i % 6 == 0 {
+                relax(piles.get_mut(&0).unwrap());
+            }
+            if i == 120 {
+                assert!((1..=3).contains(&w.flakes.len()));
+                assert!(w.flakes.iter().all(|f| f.y < 95.0));
+            }
+            if i == 120 * 9 {
+                assert!(piles[&0].iter().all(|&v| v == 0.0));
+            }
+            if i % 1200 == 0 {
+                let avg = piles[&0].iter().sum::<f32>() / piles[&0].len() as f32;
+                println!(
+                    "{} s, {} flakes, mean {:.2} px",
+                    i / 120,
+                    w.flakes.len(),
+                    avg
+                );
+            }
+        }
+        assert!(piles[&0].iter().all(|&v| (0.0..=MAXH).contains(&v)));
+        assert!(piles[&0].iter().sum::<f32>() > 1500.0);
+        for _ in 0..120 * 30 {
+            w.advance(0.0, 0.0, 1920.0, 1080.0, &mut rng);
+            w.settle(&ground, &mut piles, &mut rng, 1032.0, None);
+        }
+        assert!(w.flakes.is_empty());
+    }
+    #[test]
+    fn rolling_conserves_packed_area() {
+        let s = floor();
+        let mut h = vec![6.0; len_of(&s)];
+        let mut b = seed(&s, &mut h, 200.0, 1).unwrap();
+        let mass = |r: f32| r * r * std::f32::consts::PI / PACK;
+        let initial = 6.0 * h.len() as f32 * STEP;
+        let start = b.r;
+        for _ in 0..700 {
+            b.x += 0.8;
+            collect_snow(&mut b, &s, &mut h, 0.8);
+        }
+        assert!(b.r > start && b.r <= MAXR);
+        assert!(h[80] < 5.0);
+        assert!((mass(b.r) + h.iter().sum::<f32>() * STEP - initial).abs() < 0.2);
+        let mut full = Ball {
+            r: MAXR,
+            x: 800.0,
+            ..Default::default()
+        };
+        let before = h.clone();
+        collect_snow(&mut full, &s, &mut h, 2.0);
+        collect_snow(&mut b, &s, &mut h, 0.0);
+        assert_eq!(h, before);
+        h.fill(0.0);
+        assert!(seed(&s, &mut h, 200.0, 2).is_none());
+    }
+    #[test]
+    fn rolling_friction_and_slope() {
+        assert!(brake(4.0, 0.0, 9.0, 10.0) < brake(4.0, 0.0, 0.0, 10.0));
+        assert!(brake(0.0, 0.4, 0.0, 10.0) > 0.0);
+        assert_eq!(brake(0.0, 0.0, 5.0, 10.0), 0.0);
+        let mut b = Ball {
+            r: 9.0,
+            ..Default::default()
+        };
+        drive(&mut b, 100.0);
+        assert!(b.vx > 0.0 && b.vx < 1.0);
+        for _ in 0..200 {
+            b.vx = brake(b.vx, 0.0, 3.0, b.r);
+        }
+        assert_eq!(b.vx, 0.0);
+    }
+    #[test]
+    fn eyes_reset_below_head() {
+        let mut b = Ball {
+            x: 200.0,
+            y: 200.0,
+            r: 12.0,
+            ..Default::default()
+        };
+        for _ in 0..100 {
+            gaze(&mut b, 500.0, 20.0);
+        }
+        assert!(b.look_x > 0.5 && b.look_y > 0.2);
+        for _ in 0..100 {
+            gaze(&mut b, 0.0, 110.0);
+        }
+        assert!(b.look_x < -0.45);
+        for _ in 0..100 {
+            gaze(&mut b, 600.0, 201.0);
+        }
+        assert!(b.look_x.abs() + b.look_y.abs() < 0.001);
+    }
+    #[test]
+    fn tree_lands_and_stops() {
+        let mut tree = Tree {
+            x: 300.0,
+            y: 450.0,
+            vx: 5.0,
+            bend: 12.0,
+            ..Default::default()
+        };
+        for _ in 0..600 {
+            tree.step(0.0, 0.0, 800.0, 1280.0, 0.0);
+        }
+        assert_eq!(tree.y, 800.0);
+        assert_eq!(tree.vx, 0.0);
+        assert!(tree.bend.abs() < 0.01);
+        assert!(tree.hit(tree.x, 750.0));
+        assert!(!tree.hit(tree.x - 80.0, 750.0));
+    }
+    #[test]
+    fn impact_moves_tree_and_rebounds() {
+        let mut tree = Tree {
+            x: 300.0,
+            y: 600.0,
+            ..Default::default()
+        };
+        let mut b = Ball {
+            x: 257.0,
+            y: 580.0,
+            vx: 7.0,
+            r: 12.0,
+            ..Default::default()
+        };
+        assert!(!tree.impact(&mut b, false));
+        assert!(b.vx < 0.0 && tree.vx > 0.0 && tree.speed > 0.0);
+        assert!(tree.catch(300.0, 470.0, 469.0));
+        assert!(tree.load.iter().sum::<f32>() > 0.0);
+        tree.speed = 3.0;
+        let mut p = Vec::new();
+        tree.shed(&mut p, &mut Rng(123));
+        assert!(!p.is_empty());
+    }
+}
+
+// Continuous contact tracking avoids a false ball when the pointer crosses a
+// thin ledge vertically. A long sweep and rubbing in place both work.
+#[derive(Default)]
+pub(super) struct Sweep {
+    key: Option<usize>,
+    travel: f32,
+    idle: u32,
+    pub pressed: bool,
+}
+impl Sweep {
+    pub fn update(&mut self, key: Option<usize>, dx: f32, dy: f32) -> bool {
+        if key != self.key || dx.abs() > 44.0 || dy.abs() > 12.0 {
+            self.travel = 0.0;
+            self.key = key;
+            self.idle = 0;
+            return false;
+        }
+        if key.is_none() || dx.abs() < 0.05 || dx.abs() < dy.abs() * 1.3 {
+            self.idle = self.idle.saturating_add(1);
+            if self.idle > 14 {
+                self.travel = 0.0;
+            }
+            return false;
+        }
+        self.idle = 0;
+        self.travel += dx.abs();
+        let ready = self.travel >= if self.pressed { 14.0 } else { 34.0 };
+        if ready {
+            self.travel = 0.0;
+        }
+        ready
+    }
+}
+pub(super) fn powder_spray(
+    ps: &mut Vec<Puff>,
+    rng: &mut Rng,
+    x: f32,
+    y: f32,
+    speed: f32,
+    distance: f32,
+) {
+    if distance <= 0.01 || ps.len() >= 590 {
+        return;
+    }
+    let amount = distance * 0.18;
+    for _ in 0..(amount + rng.f()).min(6.0) as u32 {
+        ps.push(Puff {
+            x: x + rng.f() * 4.0 - 2.0,
+            y: y - 0.5,
+            vx: speed.clamp(-10.0, 10.0) * (0.09 + rng.f() * 0.21) + rng.f() * 1.5 - 0.75,
+            vy: -0.7 - rng.f() * 2.9,
+            life: 10 + (rng.f() * 11.0) as u8,
+        });
+    }
+}
+// Resolve releases close to the top of a mound before throwing. Only a
+// controlled drop can snap in, so fast side hits still produce a spray.
+pub(super) fn socket(a: &Ball, b: &Ball) -> bool {
+    let r = a.r + b.r;
+    b.on != AIR
+        && !b.top
+        && (a.x - b.x).abs() <= r * 0.55
+        && (b.y - a.y) >= 0.52 * r
+        && (b.y - a.y) <= r + 12.0
+        && !hit_breaks(a.vx - b.vx, a.vy - b.vy)
+}
+pub(super) fn release(balls: &mut [Ball], held: &[(u32, f32, f32)]) {
+    if held.len() != 1 {
+        return;
+    }
+    let Some(i) = balls.iter().position(|p| p.id == held[0].0) else {
+        return;
+    };
+    let a = balls[i];
+    if let Some(target) = balls
+        .iter()
+        .filter(|p| p.id != a.id && socket(&a, p))
+        .min_by(|b, c| (b.x - a.x).abs().total_cmp(&(c.x - a.x).abs()))
+        .copied()
+    {
+        balls[i].x = target.x + (a.x - target.x) * 0.18;
+        balls[i].y = target.y - (target.r + a.r) * 0.82;
+        balls[i].vx = 0.0;
+        balls[i].vy = 0.0;
+        balls[i].under = target.id;
+    }
+}
+// Normal velocity does the crushing, tangential motion may skim past.
+pub(super) fn impact_breaks(a: &Ball, b: &Ball) -> bool {
+    let (x, y) = (a.x - b.x, a.y - b.y);
+    let r = a.r + b.r;
+    let d2 = x * x + y * y;
+    if d2 > r * r || a.under == b.id || b.under == a.id {
+        return false;
+    }
+    let (vx, vy) = (a.vx - b.vx, a.vy - b.vy);
+    let d = d2.sqrt();
+    let closing = if d > 0.01 {
+        -(x * vx + y * vy) / d
+    } else {
+        (vx * vx + vy * vy).sqrt()
+    };
+    closing > HIT_BREAK + 4.25 * y.abs() / d.max(0.01)
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    fn ball(id: u32, x: f32, y: f32) -> Ball {
+        Ball {
+            id,
+            x,
+            y,
+            r: 14.0,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn one_sweep_can_roll_but_diagonal_crossing_cannot() {
+        let mut s = Sweep::default();
+        for _ in 0..40 {
+            assert!(!s.update(Some(42), 2.0, 6.0));
+        }
+        assert!((0..20).any(|_| s.update(Some(42), 2.0, 0.0)));
+        assert!(!s.update(None, 20.0, 0.0));
+        assert!(!s.update(Some(43), 20.0, 0.0));
+    }
+    #[test]
+    fn gentle_release_centres_in_upper_socket() {
+        let mut balls = [ball(1, 200.0, 350.0), ball(2, 210.0, 319.0)];
+        release(&mut balls, &[(2, 0.0, 0.0)]);
+        assert_eq!(balls[1].under, 1);
+        assert!((balls[1].x - 200.0).abs() < 2.0);
+        assert!(!impact_breaks(&balls[1], &balls[0]));
+    }
+    #[test]
+    fn fast_hit_shatters_grazing_pass_does_not() {
+        let a = ball(1, 90.0, 150.0);
+        let mut b = ball(2, 115.0, 150.0);
+        b.vx = -9.0;
+        assert!(impact_breaks(&a, &b));
+        b.vx = 9.0;
+        assert!(!impact_breaks(&a, &b));
+        b.vx = 0.0;
+        b.vy = 15.0;
+        assert!(!impact_breaks(&a, &b));
+        b.x = 90.0;
+        b.y = 124.0;
+        assert!(impact_breaks(&a, &b));
+        assert!(!socket(&b, &a));
+    }
+    #[test]
+    fn independent_gaze() {
+        let (mut a, mut b) = (ball(1, 10.0, 200.0), ball(2, 210.0, 200.0));
+        for _ in 0..80 {
+            gaze(&mut a, 110.0, 130.0);
+            gaze(&mut b, 110.0, 130.0);
+        }
+        assert!(a.look_x > 0.6 && b.look_x < -0.6 && b.look_y > 0.4);
+        for _ in 0..80 {
+            gaze(&mut a, 800.0, 201.0);
+            gaze(&mut b, 800.0, 201.0);
+        }
+        assert!(a.look_x.abs() < 0.001 && b.look_y.abs() < 0.001);
+    }
+}
