@@ -45,9 +45,9 @@ struct IconInfo {
 const LOGO: &[u8] = include_bytes!("logo.bin");
 const ORANGE: u32 = 0xF76414;
 const WHITE: u32 = 0xF2F4F7;
-const GREY: u32 = 0x8C8C8C;
-const W: f32 = 340.0;
-const HG: f32 = 516.0;
+const GREY: u32 = 0xC1CAD4;
+const W: f32 = 446.0;
+const HG: f32 = 688.0;
 
 pub struct Settings {
     pub amount: f32,
@@ -58,6 +58,8 @@ pub struct Settings {
     pub quit: bool,
     pub tree: bool,
     pub tree_x: f32,
+    pub scale: f32,
+    pub behind: bool,
 }
 
 pub struct Panel {
@@ -72,6 +74,7 @@ pub struct Panel {
     grab: u8,
     off: (i32, i32),
     last: u64,
+    extra: (u32, u32, bool),
 }
 
 unsafe fn surface(w: i32, h: i32) -> (H, Canvas) {
@@ -117,7 +120,10 @@ pub fn slide(x: f32) -> f32 {
 impl Panel {
     pub unsafe fn new(sw: i32, sh: i32) -> Panel {
         let screen = CreateCompatibleDC(null_mut());
-        let k = (GetDeviceCaps(screen, 88) as f32 / 96.0).max(1.0);
+        let k = (GetDeviceCaps(screen, 88) as f32 / 96.0)
+            .max(1.0)
+            .min((sh as f32 - 60.0) / HG)
+            .min(sw as f32 / W);
         let (w, h) = ((W * k) as i32, (HG * k) as i32);
         let (class, title) = (wide("STATIC"), wide("Snow Rust"));
         let pos = Pt {
@@ -191,6 +197,7 @@ impl Panel {
             grab: 0,
             off: (0, 0),
             last: 0,
+            extra: (0, 0, false),
         }
     }
 
@@ -275,103 +282,105 @@ impl Panel {
                 }
             }
         }
-        self.label(86.0, 22.0, "Snow Rust", 24.0, true, WHITE);
+
+        self.label(86.0, 17.0, "SnowRust", 25.0, true, WHITE);
         self.label(
             87.0,
-            53.0,
-            if set.paused { "paused" } else { "snowing" },
-            12.0,
+            51.0,
+            if set.paused { "Paused" } else { "Snowing" },
+            16.0,
             false,
             ORANGE,
         );
-        self.label(W - 62.0, 10.0, "-", 16.0, false, GREY);
-        self.label(W - 28.0, 9.0, "x", 20.0, false, GREY);
-        self.rect(18.0, 88.0, W - 36.0, 2.0, 1.0, ORANGE);
-
-        for (y, name, v) in [
-            (106.0, "Snow amount", set.amount),
-            (164.0, "Wind", set.wind),
+        self.label(W - 66.0, 14.0, "-", 21.0, false, WHITE);
+        self.label(W - 33.0, 13.0, "x", 22.0, false, WHITE);
+        self.rect(20.0, 84.0, W - 40.0, 1.0, 0.0, 0x41464A);
+        for (y, eng, v) in [
+            (96.0, "Snowfall", set.amount),
+            (148.0, "Wind", set.wind),
+            (280.0, "Tree height", (set.scale - 0.65) / 1.55),
+            (332.0, "Horizontal position", set.tree_x),
         ] {
-            self.label(24.0, y, name, 14.0, false, WHITE);
-            let pct = format!("{}%", (v * 100.0).round());
-            self.label(W - 62.0, y, &pct, 14.0, false, GREY);
-            self.rect(24.0, y + 30.0, W - 48.0, 4.0, 2.0, 0x2C2C2C);
-            self.rect(24.0, y + 30.0, (W - 48.0) * v, 4.0, 2.0, ORANGE);
-            self.rect(17.0 + (W - 48.0) * v, y + 25.0, 14.0, 14.0, 7.0, WHITE);
+            self.label(24.0, y, eng, 17.0, false, WHITE);
+            let val = if y == 280.0 {
+                format!("{:.0} px", set.scale * TREE_H)
+            } else {
+                format!("{:.0}%", 100.0 * v)
+            };
+            self.label(W - 82.0, y, &val, 16.0, true, WHITE);
+            self.rect(24.0, y + 31.0, W - 48.0, 5.0, 2.0, 0x394148);
+            self.rect(24.0, y + 31.0, (W - 48.0) * v, 5.0, 2.0, ORANGE);
+            self.rect(16.0 + (W - 48.0) * v, y + 25.0, 16.0, 16.0, 8.0, WHITE);
         }
-        self.label(24.0, 224.0, "Snow on windows", 14.0, false, WHITE);
-        self.rect(
-            W - 68.0,
-            223.0,
-            44.0,
-            22.0,
-            11.0,
-            if set.on_windows { ORANGE } else { 0x2C2C2C },
-        );
-        self.rect(
-            if set.on_windows { W - 44.0 } else { W - 66.0 },
-            225.0,
-            18.0,
-            18.0,
-            9.0,
-            WHITE,
-        );
-
-        self.label(24.0, 258.0, "Christmas tree", 14.0, false, WHITE);
-        self.rect(
-            W - 68.0,
-            257.0,
-            44.0,
-            22.0,
-            11.0,
-            if set.tree { ORANGE } else { 0x2C2C2C },
-        );
-        self.rect(
-            if set.tree { W - 44.0 } else { W - 66.0 },
-            259.0,
-            18.0,
-            18.0,
-            9.0,
-            WHITE,
-        );
-
-        let hot = |t: f32| inside(hover.0, hover.1, 24.0, t, W - 48.0, 36.0);
+        for (y, eng, on) in [
+            (207.0, "Snow on windows", set.on_windows),
+            (243.0, "Show tree", set.tree),
+            (388.0, "Keep tree behind windows", set.behind),
+        ] {
+            self.label(24.0, y, eng, 17.0, false, WHITE);
+            self.rect(
+                W - 68.0,
+                y,
+                44.0,
+                23.0,
+                11.0,
+                if on { ORANGE } else { 0x475058 },
+            );
+            self.rect(
+                if on { W - 45.0 } else { W - 66.0 },
+                y + 2.0,
+                19.0,
+                19.0,
+                9.0,
+                WHITE,
+            );
+        }
+        let hot = |x| inside(hover.0, hover.1, x, 429.0, 193.0, 42.0);
         self.rect(
             24.0,
-            296.0,
-            W - 48.0,
-            36.0,
-            6.0,
-            if hot(296.0) { 0xFF7A2E } else { ORANGE },
+            429.0,
+            193.0,
+            42.0,
+            9.0,
+            if hot(24.0) { 0xFF913B } else { ORANGE },
         );
         self.label(
-            140.0,
-            304.0,
-            if set.paused { "Resume" } else { " Pause" },
-            14.0,
+            65.0,
+            439.0,
+            if set.paused { "Resume" } else { "Pause" },
+            17.0,
             true,
-            0x121212,
+            0x111111,
         );
         self.rect(
-            24.0,
-            342.0,
-            W - 48.0,
-            36.0,
-            6.0,
-            if hot(342.0) { 0x2C2C2C } else { 0x1D1D1D },
+            229.0,
+            429.0,
+            193.0,
+            42.0,
+            9.0,
+            if hot(229.0) { 0x414953 } else { 0x282D32 },
         );
-        self.label(108.0, 350.0, "Remove snowmen", 14.0, false, WHITE);
-        for (i, line) in [
-            "Sweep across fresh snow to roll a ball",
-            "Drop one ball gently onto another",
-            "Drag to move, Shift + drag to take apart",
-            "Right-click a head to change outfit",
-            "Ctrl+Alt+S pause, Ctrl+Alt+Q quit",
+        self.label(245.0, 439.0, "Clear snowmen", 16.0, true, WHITE);
+        self.label(24.0, 488.0, "Build a snowman", 19.0, true, 0xFF995F);
+        for (i, eng) in [
+            "Sweep along a snowy edge to roll one ball.",
+            "Move off the edge before starting the next.",
+            "Gently release one ball above another.",
+            "Lift the head or drag the body to move both.",
+            "Roll a ball into a snowman to knock it down.",
+            "Ctrl + Alt + S   Pause       Ctrl + Alt + Q   Quit",
         ]
         .iter()
         .enumerate()
         {
-            self.label(24.0, 396.0 + i as f32 * 21.0, line, 12.0, false, GREY);
+            self.label(
+                24.0,
+                520.0 + i as f32 * 24.0,
+                eng,
+                16.0,
+                false,
+                if i == 5 { GREY } else { WHITE },
+            );
         }
         let size = Pt {
             x: self.cv.w,
@@ -397,6 +406,14 @@ impl Panel {
         );
     }
 
+    pub unsafe fn is_exposed(&self) -> bool {
+        IsIconic(self.win) == 0
+            && (GetForegroundWindow() == self.win
+                || WindowFromPoint(Pt {
+                    x: self.pos.x + self.cv.w / 2,
+                    y: self.pos.y + self.cv.h / 2,
+                }) == self.win)
+    }
     pub unsafe fn update(&mut self, set: &mut Settings) -> bool {
         if IsWindow(self.win) == 0 {
             return false;
@@ -418,17 +435,23 @@ impl Panel {
                 set.quit = true;
             } else if inside(x, y, W - 70.0, 6.0, 30.0, 30.0) {
                 ShowWindow(self.win, 6);
-            } else if inside(x, y, 16.0, 124.0, W - 32.0, 26.0) {
+            } else if inside(x, y, 16.0, 118.0, W - 32.0, 26.0) {
                 self.grab = 2;
-            } else if inside(x, y, 16.0, 182.0, W - 32.0, 26.0) {
+            } else if inside(x, y, 16.0, 170.0, W - 32.0, 26.0) {
                 self.grab = 3;
-            } else if inside(x, y, W - 72.0, 218.0, 52.0, 32.0) {
+            } else if (203.0..236.0).contains(&y) {
                 set.on_windows = !set.on_windows;
-            } else if inside(x, y, W - 72.0, 252.0, 52.0, 32.0) {
+            } else if (239.0..272.0).contains(&y) {
                 set.tree = !set.tree;
-            } else if inside(x, y, 24.0, 296.0, W - 48.0, 36.0) {
+            } else if inside(x, y, 16.0, 302.0, W - 32.0, 26.0) {
+                self.grab = 4;
+            } else if inside(x, y, 16.0, 354.0, W - 32.0, 26.0) {
+                self.grab = 5;
+            } else if (383.0..416.0).contains(&y) {
+                set.behind = !set.behind;
+            } else if inside(x, y, 24.0, 429.0, 193.0, 42.0) {
                 set.paused = !set.paused;
-            } else if inside(x, y, 24.0, 342.0, W - 48.0, 36.0) {
+            } else if inside(x, y, 229.0, 429.0, 193.0, 42.0) {
                 set.clear = true;
             } else if y < 90.0 {
                 self.grab = 1;
@@ -448,11 +471,13 @@ impl Panel {
             }
             2 => set.amount = slide(x),
             3 => set.wind = slide(x),
+            4 => set.scale = 0.65 + 1.55 * slide(x),
+            5 => set.tree_x = slide(x),
             _ => {}
         }
 
-        let hover = if over && y > 294.0 && y < 380.0 {
-            if y < 338.0 {
+        let hover = if over && y > 429.0 && y < 471.0 {
+            if x < 222.0 {
                 1
             } else {
                 2
@@ -469,10 +494,53 @@ impl Panel {
             + hover * 11_000_000
             + (self.pos.x + 9999) as u64 * 100_000_000
             + (self.pos.y + 9999) as u64 * 10_000_000_000_000;
-        if state != self.last {
+        let ext = (
+            (set.tree_x * 1000.0) as u32,
+            (set.scale * 1000.0) as u32,
+            set.behind,
+        );
+        if state != self.last || ext != self.extra {
+            self.extra = ext;
             self.last = state;
             self.draw(set, if hover > 0 { (x, y) } else { (-1.0, -1.0) });
         }
         true
+    }
+}
+#[cfg(test)]
+#[test]
+#[ignore = "requires a visible Windows desktop"]
+fn interactive_targets_do_not_take_focus() {
+    unsafe {
+        SetProcessDPIAware();
+        let mut targets = Targets::new(GetSystemMetrics(0), GetSystemMetrics(1));
+        assert!(!targets.hwnd.is_null());
+        let old = GetForegroundWindow();
+        let ball = Ball {
+            x: 135.0,
+            y: 161.0,
+            r: 17.0,
+            id: 1,
+            ..Default::default()
+        };
+        targets.update(&[ball], &Rect::default(), &[]);
+        assert!(targets.shown);
+        assert_ne!(GetWindowLongW(targets.hwnd, -20) & 0x08000000, 0);
+        assert_eq!(old, GetForegroundWindow());
+        assert_eq!(WindowFromPoint(Pt { x: 135, y: 161 }), targets.hwnd);
+        assert_ne!(WindowFromPoint(Pt { x: 170, y: 161 }), targets.hwnd);
+        targets.update(
+            &[ball],
+            &Rect {
+                l: 110,
+                t: 105,
+                r: 180,
+                b: 200,
+            },
+            &[],
+        );
+        assert_ne!(WindowFromPoint(Pt { x: 135, y: 161 }), targets.hwnd);
+        targets.hide();
+        assert_eq!(old, GetForegroundWindow());
     }
 }

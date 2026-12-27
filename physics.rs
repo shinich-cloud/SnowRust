@@ -37,7 +37,8 @@ impl Weather {
             gust * (1.5 * (0.34 * t).sin() + 0.74 * (0.91 * t).sin() + 0.35 * (1.63 * t).cos());
         let limit = (amount * FLAKES as f32).round() as usize;
         // Continuous flux. Existing flakes finish their descent after a slider change.
-        let ramp = 0.17 + 0.83 * ease((self.time / 12.0) as f32);
+        let start = 0.17 * (0.4 / amount.max(0.4));
+        let ramp = start + (1.0 - start) * ease((self.time / 13.0) as f32);
         let flux = limit as f32 * 54.0 / height.max(300.0);
         if self.flakes.len() >= limit {
             self.credit = 0.0;
@@ -47,7 +48,7 @@ impl Weather {
         while self.credit >= 1.0 && self.flakes.len() < limit {
             self.credit -= 1.0;
             self.spread = spread(self.spread);
-            let r = 0.53 + 0.86 * rng.f().powi(2);
+            let r = 0.61 + 0.83 * rng.f().powi(2);
             self.flakes.push(Flake {
                 x: ((self.spread + rng.f() * 0.06) % 1.0) * width,
                 y: -r - rng.f() * 5.0,
@@ -59,17 +60,21 @@ impl Weather {
         }
         for f in &mut self.flakes {
             // Nearby crystals share a moving current but flutter independently.
-            let phase = t * (0.94 + f.p * 0.14) + f.p;
+            f.p = (f.p + (0.8 + 0.66 * f.r) / HZ) % std::f32::consts::TAU;
+            let phase = f.p;
             let current = (t * 0.63 + f.x * 0.006 + f.y * 0.009).sin();
             let (sway, lift) = phase.sin_cos();
-            let air = self.wind * (0.78 + 0.27 * current)
-                + 0.28 * current + (0.58 - 0.16 * f.r) * sway;
+            let air =
+                self.wind * (0.78 + 0.27 * current) + 0.28 * current + (0.58 - 0.16 * f.r) * sway;
             let terminal = 0.67 + 1.16 * f.r + 0.15 * lift + 0.12 * current;
             f.vx += (air - f.vx) * DT / (4.0 + 5.0 * f.r);
             f.vy += (terminal - f.vy) * DT / (3.0 + 3.0 * f.r);
             f.x += DT * f.vx;
-            if f.x < 0.0 { f.x += width; }
-            else if f.x >= width { f.x -= width; }
+            if f.x < 0.0 {
+                f.x += width;
+            } else if f.x >= width {
+                f.x -= width;
+            }
             f.y += DT * f.vy;
         }
     }
@@ -108,9 +113,23 @@ impl Weather {
                     let c = ((f.x - s.l) / STEP).round() as usize;
                     let col = c.min(h.len() - 1);
                     // Broader, wind-shaped ridges build where crystals land, tapering near capacity.
-                    let ridge = 18.5 + 1.8 * (f.x / 55.0).sin() + 1.1 * (f.x / 17.0).cos();
+                    let ridge = if s.key == 0 {
+                        18.5 + 1.8 * (f.x / 55.0).sin() + 1.1 * (f.x / 17.0).cos()
+                    } else {
+                        capacity(col, s.key)
+                    };
                     let fill = (1.0 - (h[col] / ridge).powi(3)).max(0.0);
-                    let mass = (3.6 + f.r * 6.2) * fill * if s.key == 0 { 1.0 } else { 1.6 };
+                    let mut mass = (3.6 + f.r * 6.2) * fill * if s.key == 0 { 1.0 } else { 1.6 };
+                    // Wind spreads the first dusting over a wide section of the sill.
+                    if s.key != 0 && h[col] < 2.0 {
+                        let lo = col.saturating_sub(38);
+                        let hi = (col + 39).min(h.len());
+                        let share = mass * 0.88 / (hi - lo) as f32;
+                        for v in &mut h[lo..hi] {
+                            *v = (*v + share).min(MAXH);
+                        }
+                        mass *= 0.12;
+                    }
                     for d in -3i32..=3 {
                         let k = (col as i32 + d * 2).clamp(0, h.len() as i32 - 1) as usize;
                         deposit(h, k, mass * (4 - d.abs()) as f32 / 16.0);
@@ -123,6 +142,72 @@ impl Weather {
     }
 }
 
+// Fixed in local coordinates, so moving a window never changes its profile.
+fn capacity(col: usize, key: usize) -> f32 {
+    let x = col as f32 * STEP + (key % 983) as f32;
+    (7.6 + 2.85 * (x / 48.).sin()
+        + 2.25 * (x / 18.3).sin()
+        + 1.4 * (x / 8.7).cos()
+        + 0.7 * (x / 4.8).sin())
+    .clamp(2.3, 14.)
+}
+pub(super) fn settle_bank(
+    s: &Surface,
+    h: &mut [f32],
+    tick: u32,
+    exposed: [bool; 2],
+    ps: &mut Vec<Puff>,
+    rng: &mut Rng,
+) {
+    relax(h);
+    let rate = if s.key == 0 { 0.014 } else { 0.004 };
+    let mut left = 0.;
+    for i in 0..h.len().saturating_sub(1) {
+        let right = (h[i + 1] - h[i]) * rate;
+        h[i] += right - left;
+        left = right;
+    }
+    if let Some(last) = h.last_mut() {
+        *last -= left;
+    }
+    if s.key == 0 || h.len() < 4 {
+        return;
+    }
+    // Slowly compact excess powder without immediately erasing a fresh mound.
+    if tick % 60 == 0 {
+        for (i, v) in h.iter_mut().enumerate() {
+            if *v > 2.3 {
+                *v -= (*v - capacity(i, s.key)).max(0.) * 0.065;
+            }
+        }
+    }
+    if tick % 24 != 0 || ps.len() > 530 {
+        return;
+    }
+    for right in [false, true] {
+        if !exposed[usize::from(right)] {
+            continue;
+        }
+        let k = if right { h.len() - 1 } else { 0 };
+        let sign = if right { 1. } else { -1. };
+        let edge = if right { s.r } else { s.l };
+        if h[k] < 2.8 || rng.f() > ((h[k] - 2.) * 0.048).min(0.38) {
+            continue;
+        }
+        let count = 2 + (rng.f() * 4.) as usize;
+        let y = s.y - h[k] * 0.45;
+        h[k] = (h[k] - count as f32 * 0.22).max(0.);
+        for _ in 0..count {
+            ps.push(Puff {
+                x: edge + sign * (0.1 + rng.f()),
+                y: y + rng.f() * 2.,
+                vx: sign * (0.18 + 0.8 * rng.f()),
+                vy: 0.15 + 0.82 * rng.f(),
+                life: 22 + (rng.f() * 15.) as u8,
+            });
+        }
+    }
+}
 pub(super) fn depth(s: &Surface, h: &[f32], x: f32) -> f32 {
     if h.is_empty() || x < s.l || x >= s.r {
         return 0.0;
@@ -130,7 +215,12 @@ pub(super) fn depth(s: &Surface, h: &[f32], x: f32) -> f32 {
     let p = (x - s.l) / STEP;
     let c = p as usize;
     let at = |i: usize| h[i.min(h.len() - 1)];
-    let edge = ((x - s.l).min(s.r - x) / 14.0).clamp(0.0, 1.0).sqrt();
+    let d = (x - s.l).min(s.r - x).max(0.);
+    let edge = if s.key == 0 {
+        1.
+    } else {
+        0.51 + 0.49 * ease(d / 13.)
+    };
     edge * smooth(
         at(c.saturating_sub(1)),
         at(c),
@@ -206,12 +296,24 @@ pub(super) fn seed(s: &Surface, h: &mut [f32], x: f32, id: u32) -> Option<Ball> 
     })
 }
 
+// Keep the contact point close to the pointer even at high input speeds.
+// Store travel separately so a fast sweep does not launch a ballistic projectile.
 pub(super) fn drive(b: &mut Ball, mx: f32) {
-    // Damped force with a finite acceleration. A larger ball takes longer to turn.
-    let accel = ((mx - b.x) * 0.41 - b.vx * 1.14).clamp(-3.35, 3.35);
-    b.vx = (b.vx + DT * accel * (10.0 / b.r).clamp(0.55, 1.4)).clamp(-11.0, 11.0);
+    let travel = mx - b.x;
+    b.guided = Some(travel);
+    let requested = (travel / DT).clamp(-14.0, 14.0);
+    b.vx += (requested - b.vx) * 0.56;
 }
-
+pub(super) fn gather_path(b: &mut Ball, s: &Surface, h: &mut [f32], from: f32) {
+    let end = b.x;
+    let d = end - from;
+    let n = (d.abs() / 2.0).ceil().max(1.0) as usize;
+    for i in 0..n {
+        b.x = from + d * (i as f32 + 0.5) / n as f32;
+        collect_snow(b, s, h, d.abs() / n as f32);
+    }
+    b.x = end;
+}
 pub(super) fn brake(v: f32, slope: f32, powder: f32, r: f32) -> f32 {
     let v = v + DT * 0.74 * slope / (1.0 + slope * slope);
     let drag = 0.065 + 0.009 * powder.min(12.0) + v.abs() * 0.019;
@@ -251,26 +353,42 @@ pub(super) struct Tree {
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
+    pub covers: Vec<Rect>,
+    pub scale: f32,
     pub bend: f32,
     pub speed: f32,
     pub load: [f32; 8],
     pub grab: Option<(f32, f32)>,
 }
 impl Tree {
+    pub fn size(&self) -> f32 {
+        if self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        }
+    }
     pub fn axis(&self, up: f32) -> f32 {
         self.x + self.bend * (up / TREE_H).powi(2)
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
-        let u = self.y - y;
-        (self.axis(u) - x).abs() < tree_half(u)
+        if self.covers.iter().any(|r| in_rect(r, x, y)) {
+            return false;
+        }
+        let u = (self.y - y) / self.size();
+        (self.axis(u) - x).abs() < tree_half(u) * self.size()
     }
     fn catch(&mut self, x: f32, y: f32, old: f32) -> bool {
-        if (x - self.x).abs() > 56.0 || self.y - y > TREE_H || y > self.y {
+        let z = self.size();
+        if (x - self.x).abs() > 56.0 * z || self.y - y > TREE_H * z || y > self.y {
+            return false;
+        }
+        if self.covers.iter().any(|r| in_rect(r, x, y)) {
             return false;
         }
         for (i, (lo, hi, w)) in TIERS.into_iter().enumerate().rev() {
-            let d = x - self.axis(self.y - y);
-            let top = self.y - hi + d.abs() * (hi - lo) / w;
+            let d = (x - self.axis((self.y - y) / z)) / z;
+            let top = self.y - (hi - d.abs() * (hi - lo) / w) * z;
             if d.abs() < w && old <= top && y >= top {
                 let idx = 2 * i + usize::from(d > 0.0);
                 if self.load[idx] >= 1.0 {
@@ -283,10 +401,11 @@ impl Tree {
         false
     }
     pub fn step(&mut self, mx: f32, my: f32, floor: f32, sw: f32, wind: f32) {
+        let edge = (46.0 * self.size()).min(sw * 0.5);
         let prev = self.vx;
         if let Some((ox, oy)) = self.grab {
-            let x = (mx + ox).clamp(43.0, sw - 43.0);
-            let y = (my + oy).clamp(TREE_H.min(floor), floor);
+            let x = (mx + ox).clamp(edge, sw - edge);
+            let y = (my + oy).clamp((TREE_H * self.size()).min(floor), floor);
             self.vx += ((x - self.x) / DT - self.vx) * 0.27;
             self.vy += ((y - self.y) / DT - self.vy) * 0.27;
             self.vx = self.vx.clamp(-12.0, 12.0);
@@ -297,8 +416,8 @@ impl Tree {
             self.vy = (self.vy + 0.93 * DT).min(25.0);
             self.x += self.vx * DT;
             self.y += self.vy * DT;
-            if self.x < 43.0 || self.x > sw - 43.0 {
-                self.x = self.x.clamp(43.0, sw - 43.0);
+            if self.x < edge || self.x > sw - edge {
+                self.x = self.x.clamp(edge, sw - edge);
                 self.vx *= -0.21;
             }
             if self.y >= floor {
@@ -318,18 +437,22 @@ impl Tree {
         self.bend = (self.bend + DT * self.speed).clamp(-20.0, 20.0);
     }
     pub fn impact(&mut self, b: &mut Ball, held: bool) -> bool {
+        let z = self.size();
         let up = self.y - b.y;
-        if up < -b.r || up > TREE_H + b.r || (b.x - self.x).abs() > 65.0 + b.r {
+        if up < -b.r || up > TREE_H * z + b.r || (b.x - self.x).abs() > 65.0 * z + b.r {
+            return false;
+        }
+        if self.covers.iter().any(|r| in_rect(r, b.x, b.y)) {
             return false;
         }
         // Sample the outline across the ball's vertical extent, including branch tips.
-        let side = if b.x < self.axis(up) { -1.0 } else { 1.0 };
+        let side = if b.x < self.axis(up / z) { -1.0 } else { 1.0 };
         let mut overlap = 0.0f32;
         let mut contact = 0.0;
         for k in -10..=10 {
             let dy = b.r * k as f32 * 0.1;
-            let u = up + dy;
-            let half = tree_half(u);
+            let u = (up + dy) / z;
+            let half = tree_half(u) * z;
             if half <= 0.0 {
                 continue;
             }
@@ -369,11 +492,11 @@ impl Tree {
                     continue;
                 }
                 let side = if j == 0 { -1.0 } else { 1.0 };
-                let x = self.axis(lo) + side * w * 0.82;
+                let x = self.axis(lo) + side * w * 0.82 * self.size();
                 for _ in 0..(self.load[idx] * 6.0).ceil() as usize {
                     puffs.push(Puff {
                         x,
-                        y: self.y - lo,
+                        y: self.y - lo * self.size(),
                         vx: side * (rng.f() + 0.5) + self.vx * 0.35,
                         vy: -rng.f() * 1.4,
                         life: 22,
@@ -480,7 +603,7 @@ mod tests {
             r: 9.0,
             ..Default::default()
         };
-        drive(&mut b, 100.0);
+        drive(&mut b, 0.4);
         assert!(b.vx > 0.0 && b.vx < 1.0);
         for _ in 0..200 {
             b.vx = brake(b.vx, 0.0, 3.0, b.r);
@@ -559,10 +682,36 @@ pub(super) struct Sweep {
     travel: f32,
     idle: u32,
     pub pressed: bool,
+    pub still: u8,
 }
 impl Sweep {
+    // Mouse polling can produce zero-delta samples between real movements.
+    // Keep ownership across those samples, then let the ball coast.
+    pub fn steer(&mut self, b: &mut Ball, mx: f32, my: f32, dx: f32, sw: f32) -> bool {
+        if b.on == AIR
+            || b.level != 0
+            || b.top
+            || (mx - b.x).abs() > 0.45 * sw
+            || (my - b.y).abs() > b.r + 31.0
+        {
+            self.still = 0;
+            return false;
+        }
+        if dx.abs() < 0.025 && !self.pressed {
+            self.still = self.still.saturating_add(1);
+            if self.still >= 10 {
+                self.still = 0;
+                return false;
+            }
+            b.guided = Some(0.);
+        } else {
+            self.still = 0;
+            drive(b, mx);
+        }
+        true
+    }
     pub fn update(&mut self, key: Option<usize>, dx: f32, dy: f32) -> bool {
-        if key != self.key || dx.abs() > 44.0 || dy.abs() > 12.0 {
+        if key != self.key || dx.abs() > 80.0 || dy.abs() > 12.0 {
             self.travel = 0.0;
             self.key = key;
             self.idle = 0;
@@ -612,12 +761,39 @@ pub(super) fn socket(a: &Ball, b: &Ball) -> bool {
     let r = a.r + b.r;
     b.on != AIR
         && !b.top
-        && (a.x - b.x).abs() <= r * 0.55
-        && (b.y - a.y) >= 0.52 * r
-        && (b.y - a.y) <= r + 12.0
-        && !hit_breaks(a.vx - b.vx, a.vy - b.vy)
+        && (a.x - b.x).abs() <= r * 0.71 + 2.0
+        && (b.y - a.y) >= 0.34 * r
+        && (b.y - a.y) <= r + 20.0
+        && ((a.x - b.x).abs() <= r * 0.56
+            && b.y - a.y >= 0.59 * r
+            && (a.vy - b.vy).abs() < FALL_BREAK * 0.75
+            || !hit_breaks(a.vx - b.vx, a.vy - b.vy))
+}
+pub(super) fn move_held(
+    b: &mut Ball,
+    cursor: (f32, f32),
+    offset: (f32, f32),
+    speed: (f32, f32),
+    sw: f32,
+    floor: f32,
+) {
+    b.x = (cursor.0 + offset.0).clamp(b.r, sw - b.r);
+    b.y = (cursor.1 + offset.1).clamp(b.r, floor - b.r);
+    b.vx = speed.0.clamp(-22., 22.);
+    b.vy = speed.1.clamp(-22., 22.);
+    b.on = AIR;
 }
 pub(super) fn release(balls: &mut [Ball], held: &[(u32, f32, f32)]) {
+    if held.len() > 1 {
+        for b in balls
+            .iter_mut()
+            .filter(|b| held.iter().any(|p| p.0 == b.id))
+        {
+            b.vx = 0.0;
+            b.vy = 0.0;
+            b.carried = 18;
+        }
+    }
     if held.len() != 1 {
         return;
     }
@@ -631,7 +807,10 @@ pub(super) fn release(balls: &mut [Ball], held: &[(u32, f32, f32)]) {
         .min_by(|b, c| (b.x - a.x).abs().total_cmp(&(c.x - a.x).abs()))
         .copied()
     {
-        balls[i].x = target.x + (a.x - target.x) * 0.18;
+        balls[i].join = 1;
+        balls[i].lift = (a.y - (target.y - (target.r + a.r) * 0.82)).min(-3.0);
+        balls[i].slide = (a.x - target.x) * 0.90;
+        balls[i].x = target.x + (a.x - target.x) * 0.10;
         balls[i].y = target.y - (target.r + a.r) * 0.82;
         balls[i].vx = 0.0;
         balls[i].vy = 0.0;
@@ -717,5 +896,80 @@ mod interaction_tests {
         assert!(a.look_x.abs() < 0.001 && b.look_y.abs() < 0.001);
     }
 }
-
-
+#[derive(Default)]
+pub(super) struct Gesture {
+    latched: bool,
+    away: u32,
+}
+impl Gesture {
+    pub fn track(&mut self, edge: bool, held: bool) {
+        if edge || held {
+            self.away = 0;
+        } else {
+            self.away = self.away.saturating_add(1);
+            if self.away >= 12 {
+                self.latched = false;
+            }
+        }
+    }
+    pub fn ready(&self) -> bool {
+        !self.latched
+    }
+    pub fn commit(&mut self) {
+        self.latched = true;
+        self.away = 0;
+    }
+}
+pub(super) fn brush(
+    s: &Surface,
+    h: &mut [f32],
+    x: f32,
+    dx: f32,
+    ps: &mut Vec<Puff>,
+    rng: &mut Rng,
+) {
+    if dx.abs() < 0.08 || dx.abs() > 42.0 || x < s.l || x >= s.r {
+        return;
+    }
+    let y = s.y - depth(s, h, x);
+    let mut mass = 0.0;
+    let c = ((x - s.l) / STEP) as usize;
+    for i in c.saturating_sub(3)..(c + 4).min(h.len()) {
+        let w = (1.0 - (s.l + i as f32 * STEP - x).abs() / 12.0).max(0.0);
+        let loss = (h[i] * 0.009 * dx.abs() * w).min(h[i]);
+        mass += loss * STEP;
+        h[i] -= loss;
+    }
+    if mass > 0.0 {
+        powder_spray(ps, rng, x, y, dx / DT, mass.min(10.0));
+    }
+}
+pub(super) fn merge_mound(m: &Mound, s: &Surface, h: &mut [f32]) {
+    for (i, v) in h.iter_mut().enumerate() {
+        let d = (s.l + i as f32 * STEP - m.x) / m.half;
+        if d.abs() < 1.0 {
+            *v = v.max(m.height(s.l + i as f32 * STEP, 1.)).min(MAXH);
+        }
+    }
+}
+pub(super) fn detach(b: &mut Ball) {
+    b.under = 0;
+    b.level = 0;
+    b.top = false;
+    b.join = 0;
+    b.on = AIR;
+}
+pub(super) fn transform(b: &Ball) -> Ball {
+    let mut out = *b;
+    if b.join != 0 && b.join < 42 {
+        let t = (b.join - 1) as f32 / 41.0;
+        let landing = (t / 0.63).min(1.0);
+        out.x += b.slide * (1.0 - ease(t / 0.8));
+        // Accelerate into contact, compress slightly and settle on a small rebound.
+        let spring = ((t - 0.63) / 0.37).max(0.0);
+        out.y += b.lift * (1.0 - landing * landing)
+            + 1.3 * (spring * std::f32::consts::TAU).sin() * (1.0 - spring);
+        out.r *= 1.0 + 0.045 * (spring * std::f32::consts::PI).sin();
+    }
+    out
+}
