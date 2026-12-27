@@ -37,8 +37,8 @@ impl Weather {
             gust * (1.5 * (0.34 * t).sin() + 0.74 * (0.91 * t).sin() + 0.35 * (1.63 * t).cos());
         let limit = (amount * FLAKES as f32).round() as usize;
         // Continuous flux. Existing flakes finish their descent after a slider change.
-        let ramp = 0.13 + 0.87 * ease((self.time / 10.0) as f32);
-        let flux = limit as f32 * 69.0 / height.max(300.0);
+        let ramp = 0.17 + 0.83 * ease((self.time / 12.0) as f32);
+        let flux = limit as f32 * 54.0 / height.max(300.0);
         if self.flakes.len() >= limit {
             self.credit = 0.0;
         } else {
@@ -47,26 +47,29 @@ impl Weather {
         while self.credit >= 1.0 && self.flakes.len() < limit {
             self.credit -= 1.0;
             self.spread = spread(self.spread);
-            let r = 0.54 + 1.04 * rng.f().powi(2);
+            let r = 0.53 + 0.86 * rng.f().powi(2);
             self.flakes.push(Flake {
                 x: ((self.spread + rng.f() * 0.06) % 1.0) * width,
                 y: -r - rng.f() * 5.0,
                 r,
                 p: rng.f() * std::f32::consts::TAU,
                 vx: self.wind,
-                vy: 0.8 + 0.52 * r,
+                vy: 0.62 + 0.82 * r,
             });
         }
         for f in &mut self.flakes {
-            let phase = t * (0.82 + f.p * 0.11) + f.p;
-            let drift = (t * 0.77 + f.x * 0.005 + f.y * 0.011).sin();
-            let air =
-                self.wind * (1.0 + 0.25 * drift) + 0.36 * phase.sin() + 0.16 * (phase * 2.1).cos();
-            let terminal = 1.18 + 1.34 * f.r + 0.19 * (phase * 1.7).sin() + 0.14 * drift;
-            // Drag approaches terminal speed, with slower response for heavier crystals.
+            // Nearby crystals share a moving current but flutter independently.
+            let phase = t * (0.94 + f.p * 0.14) + f.p;
+            let current = (t * 0.63 + f.x * 0.006 + f.y * 0.009).sin();
+            let (sway, lift) = phase.sin_cos();
+            let air = self.wind * (0.78 + 0.27 * current)
+                + 0.28 * current + (0.58 - 0.16 * f.r) * sway;
+            let terminal = 0.67 + 1.16 * f.r + 0.15 * lift + 0.12 * current;
             f.vx += (air - f.vx) * DT / (4.0 + 5.0 * f.r);
             f.vy += (terminal - f.vy) * DT / (3.0 + 3.0 * f.r);
-            f.x = (f.x + DT * f.vx).rem_euclid(width);
+            f.x += DT * f.vx;
+            if f.x < 0.0 { f.x += width; }
+            else if f.x >= width { f.x -= width; }
             f.y += DT * f.vy;
         }
     }
@@ -714,3 +717,5 @@ mod interaction_tests {
         assert!(a.look_x.abs() < 0.001 && b.look_y.abs() < 0.001);
     }
 }
+
+

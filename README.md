@@ -7,6 +7,9 @@
   <p><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe"><strong>Download SnowRust for Windows &darr;</strong></a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
 </div>
 
+## Version 10
+Snowflakes drift with local air currents. The renderer targets 30 FPS during quiet snowfall and about 60 FPS during interaction. Physics runs at 120 Hz.
+
 ## Make your first snowman
 
 Run **SnowRust-Windows-x64.exe**. Snow starts slowly and settles on the primary display and along window edges. Once a layer forms, sweep the pointer through it to roll a snowball. Roll a second one and drop it gently onto the first.
@@ -50,6 +53,8 @@ Run `build.cmd` instead to test, build and embed the application icon. The resul
 - `art.rs` draws the tree, snowballs and faces.
 - `ui.rs` draws the settings panel using the embedded `logo.bin`.
 - `icon.rs` embeds `logo.ico` into the release executable.
+
+
 
 
 

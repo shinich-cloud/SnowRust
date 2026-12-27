@@ -1013,6 +1013,7 @@ fn main() {
         let mut last = Instant::now();
         let mut pointer_ready = false;
         let mut frame = 0u32;
+        let mut active_until = Instant::now();
         let mut rolling = None::<u32>;
         let (mut was_l, mut was_r, mut hidden) = (false, false, false);
         let mut floor = floor;
@@ -1163,6 +1164,9 @@ fn main() {
             GetCursorPos(&mut m);
             let mouse = (m.x as f32, m.y as f32);
             let (l, r) = (down(1), down(2));
+            if l || r || (mouse != (cur_x, cur_y) && (mouse.1 > floor - 100.0 || !balls.is_empty())) {
+                active_until = start + Duration::from_millis(450);
+            }
             if !pointer_ready {
                 (cur_x, cur_y) = mouse;
                 pointer_ready = true;
@@ -1489,13 +1493,13 @@ fn main() {
             cv.clear();
 
             for f in &weather.flakes {
-                let a = (0.34 + 0.44 * (f.p / std::f32::consts::TAU)) * ease(f.y / 62.0);
+                let a = (0.19 + 0.33 * f.r + 0.09 * (f.p / std::f32::consts::TAU)) * ease(f.y / 95.0);
                 cv.disc(f.x, f.y, f.r, 0xEEEEEF, a);
                 if f.r > 1.0 {
                     cv.disc(
                         f.x + f.p.cos(),
                         f.y + f.p.sin() * 0.6,
-                        f.r * 0.7,
+                        f.r * 0.54,
                         0xD6D6D6,
                         a,
                     );
@@ -1605,7 +1609,13 @@ fn main() {
                 format: 1,
             };
             UpdateLayeredWindow(win, null_mut(), &zero, &size, dc, &zero, 0, &blend, 2);
-            thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()));
+            // Reduce full-screen copies when only the slow snowfall is moving.
+            let busy = start < active_until || !puffs.is_empty()
+                || balls.iter().any(|b| b.vx.abs() + b.vy.abs() > 0.15)
+                || (set.tree && tree.speed.abs() + tree.vx.abs() + tree.vy.abs() > 0.12)
+                || mounds.iter().any(|m| m.age < SINK * 2);
+            let period = if busy { 16 } else { 33 };
+            thread::sleep(Duration::from_millis(period).saturating_sub(start.elapsed()));
         }
     }
 }
@@ -1920,5 +1930,24 @@ mod motion {
                 assert!(w.balls[1].x > 231.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod weather_tests {
+    use super::*;
+    #[test]
+    fn gentle_start_and_bounded_drift() {
+        let mut w = Weather::default();
+        let mut rng = Rng(42);
+        for n in 1..=2400 {
+            w.advance(0.4, 0.25, 1920.0, 1080.0, &mut rng);
+            if n == 240 { assert!(w.flakes.len() <= 2); }
+            assert!(w.flakes.iter().all(|f| (0.0..1920.0).contains(&f.x)
+                && f.vy > 0.0 && f.vy < 2.7 && f.vx.abs() < 2.0));
+        }
+        assert!((65..=120).contains(&w.flakes.len()));
+        assert!(w.flakes.iter().any(|f| f.vx > 0.0));
+        assert!(w.flakes.iter().any(|f| f.vx < 0.0));
     }
 }
