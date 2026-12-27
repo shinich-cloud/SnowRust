@@ -7,13 +7,17 @@
 
 Snow gathers on window ledges and pine branches as you work. Minimize a window to watch its snow slide off, shake the tree to scatter flakes, or roll a snowball with your pointer.
 
-The redesigned panel groups snow and tree controls separately. The status badge shows whether the scene is running or paused. Labels stay aligned as you adjust the sliders.
-
-Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an earlier version is running, close it first with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Q</kbd>.
-
 <img src="snowrust-panel-12-0-1.png" width="100%" alt="SnowRust 12.0.1 settings alongside two snowmen and a decorated tree with snow on its branches">
 
 <sub>Rendered with SnowRust 12.0.1. The mountain wallpaper is for this preview only.</sub>
+
+## Quick start
+
+1. [Download SnowRust-Windows-x64.exe](https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe) for **Windows 11 x64**. No installer is required.
+2. Open the EXE. Snow starts slowly on the primary display. Minimize the panel to keep the scene running.
+3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> to freeze or resume the scene. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Q</kbd> to quit.
+
+**Updating?** Quit SnowRust before replacing the EXE. Launching it while it is running brings the existing panel forward.
 
 ## Make your first snowman
 
@@ -22,6 +26,21 @@ Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an ear
 1. **Roll.** Let snow gather, then sweep along a snowy edge without clicking. Move away from the edge before starting another ball.
 2. **Stack.** Drag the smaller ball just above the larger one and release. The head settles and the eyes follow your pointer. Right-click the head to change outfits.
 3. **Rebuild.** Roll a ball into the base from the side. Once the pieces settle, roll a fresh ball from the drift.
+
+## Settings
+
+The badge beside **SnowRust** shows whether the scene is running or paused. Each launch starts with these defaults.
+
+| Setting | Default | What it changes |
+| --- | ---: | --- |
+| Snowfall | 40% | Controls the number of flakes in the air. |
+| Wind | 25% | Changes how far flakes drift sideways. |
+| Snow on windows | On | Lets snow settle along window tops. |
+| Show tree | On | Shows the decorated tree. Drag it to move it. |
+| Tree height | 189 px | Resizes the tree from 91 to 308 px. |
+| Keep tree behind windows | On | Turn this off to see the tree over ordinary windows. |
+
+**Clear snowmen** removes balls, snowmen and settling mounds while keeping the snow layer. If paused, resume to see the change.
 
 ## Controls
 
@@ -39,11 +58,21 @@ Run **SnowRust-Windows-x64.exe** on Windows 11. No installer required. If an ear
 | Ctrl + Alt + S | Freeze the visible scene or resume |
 | Ctrl + Alt + Q | Quit |
 
-The overlay uses the primary display. Snow starts gradually, so allow time for a layer to form. The panel controls snowfall, wind, window accumulation and tree height (91 to 308 px). Drag the tree to reposition it. The tree stays behind ordinary windows by default. Turn this off to see it over a maximized app. Full-screen mode still hides the overlay. Changes to the scene while paused take effect on resume.
-
 ## Performance
 
 The simulation runs at 120 Hz. The overlay targets 24 FPS during quiet snowfall, 60 FPS for motion and up to 120 FPS while you drag or roll. A detected full-screen app hides the overlay and suspends the simulation after about a quarter of a second. Restoring the desktop resumes the scene. Windowed games may keep the overlay active.
+
+## Troubleshooting
+
+| Symptom | What to try |
+| --- | --- |
+| Snow scatters but no ball forms | Wait for a layer to build up, then sweep farther along the same edge without clicking. |
+| The tree disappeared | Check **Show tree** and turn off **Keep tree behind windows** if a window covers it. |
+| Snow stopped during a game | Return to the desktop and check the pause badge. Full-screen detection temporarily hides the overlay. |
+| The panel is minimized | Launch the EXE again to bring it forward. |
+| No snow on the second monitor | SnowRust uses the primary display only. Quit, change the primary display in Windows and reopen SnowRust. |
+
+[Report a bug](https://github.com/shinich-cloud/SnowRust/issues/new) with your SnowRust version, Windows build, screen resolution, display scaling and steps to reproduce it. For games, include the window mode.
 
 ## Build
 
@@ -51,6 +80,8 @@ Use stable Rust with Cargo on Windows x64. For the MSVC toolchain, install Visua
 
 ```powershell
 cargo test --locked
+# Check label stability at 100%, 125%, 150% and 200% scale
+cargo test --locked render_panel -- --ignored
 # Optional hit-test on an interactive Windows desktop
 cargo test --locked interactive_targets -- --ignored
 cargo build --release --locked
@@ -70,4 +101,4 @@ Run `build.cmd` instead to test, build and embed the application icon. The resul
 
 ## Tree artwork
 
-[Vecteezy 52934430](https://www.vecteezy.com/png/52934430-decorated-christmas-tree-with-festive-lights-isolated-on) by Vecteezy, embedded as a premultiplied BGRA texture in fir.bgra. The tree artwork is subject to its separate Vecteezy license.
+[Vecteezy 52934430](https://www.vecteezy.com/png/52934430-decorated-christmas-tree-with-festive-lights-isolated-on) by Vecteezy, embedded as a premultiplied BGRA texture in `fir.bgra`. The tree artwork is subject to its separate Vecteezy license.
