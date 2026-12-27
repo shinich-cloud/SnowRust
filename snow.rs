@@ -9,6 +9,8 @@ use std::{
 };
 
 mod art;
+mod effects;
+use effects::*;
 mod physics;
 mod ui;
 
@@ -166,7 +168,7 @@ const STEP: f32 = 4.0;
 // Natural snowfall saturates at the local ridge height. Reserve extra
 // headroom for packed snow when a figure falls onto a deep bank.
 const MAXH: f32 = 34.0;
-const MIN_SILL_Y: f32 = 22.;
+const MIN_SILL_Y: f32 = 0.;
 const SLOPE: f32 = 1.3;
 const FLAKES: usize = 300;
 
@@ -265,6 +267,7 @@ struct Flake {
     vy: f32,
 }
 struct Puff {
+    size: f32,
     x: f32,
     y: f32,
     vx: f32,
@@ -637,15 +640,29 @@ fn collapses(level: u8, r: f32, under: f32) -> bool {
 }
 
 fn burst(puffs: &mut Vec<Puff>, rng: &mut Rng, x: f32, y: f32, r: f32, vx: f32) {
-    for _ in 0..(r * 1.9) as usize + 8 {
+    for i in 0..(r * 1.9) as usize + 8 {
         let a = rng.f() * 6.2832;
-        let v = 0.8 + rng.f() * 4.1;
+        let chunky = i < 13 && r >= 6.;
+        let v = if chunky {
+            0.22 + rng.f() * 1.8
+        } else {
+            0.65 + rng.f() * 3.5
+        };
         puffs.push(Puff {
-            x: x + a.cos() * r * 0.6 * rng.f(),
+            size: if chunky {
+                r * (0.24 + 0.16 * rng.f())
+            } else {
+                0.65 + rng.f() * 1.2
+            },
+            x: x + a.cos() * r * 0.74 * rng.f(),
             y: y + a.sin() * r * 0.6 * rng.f(),
             vx: a.cos() * v + vx * 0.25,
-            vy: a.sin() * v - 2.0,
-            life: 25 + (rng.f() * 30.0) as u8,
+            vy: a.sin() * v - if chunky { 0.64 } else { 1.65 },
+            life: if chunky {
+                14 + (rng.f() * 6.) as u8
+            } else {
+                22 + (rng.f() * 21.) as u8
+            },
         });
     }
     let extra = puffs.len().saturating_sub(600);
@@ -837,6 +854,8 @@ fn step_balls(
                     && dy.abs() < sum * 0.45
                     && dx * a.vx > 0.0
                     && a.vx.abs() > 1.4
+                    && a.vy.abs() < a.vx.abs() * 0.38
+                    && o.level == 0
                     && dx * dx + dy * dy <= sum * sum
                 {
                     fallen.push(o.id);
@@ -844,10 +863,7 @@ fn step_balls(
                 }
                 continue;
             }
-            if impact_breaks(a, o) && !socket(a, o) && !crush(a, o) {
-                broken.push(a.id);
-                broken.push(o.id);
-            }
+            // Loose balls remain safe until the player releases the drag.
         }
     }
     for n in 0..balls.len() {
@@ -999,17 +1015,8 @@ fn step_balls(
                 && (guided.is_some() || b.y >= target - 1.6))
             || (support.is_some() && b.y >= target - 0.6 && b.vy >= 0.0)
         {
-            if b.vy > 6.0 {
-                for i in 0..10 {
-                    let a = i as f32 / 9.0 - 0.5;
-                    puffs.push(Puff {
-                        x: b.x + a * b.r * 1.6,
-                        y: target + b.r - 2.0,
-                        vx: a * b.vy * 0.5,
-                        vy: -rng.f() * b.vy * 0.25,
-                        life: 30,
-                    });
-                }
+            if b.vy > 4. && support.is_none() && !broken.contains(&b.id) {
+                landing(puffs, rng, b.x, target + b.r, b.r, b.vy);
             }
             if let Some(k) = support {
                 if level != b.level && b.style < 6 {
@@ -1362,7 +1369,7 @@ fn main() {
         let mut weather = Weather::default();
         let mut clock = Clock::default();
         let mut tree = Tree {
-            x: 0.82 * sw,
+            x: 0.92 * sw,
             y: floor,
             ..Tree::default()
         };
@@ -1380,7 +1387,7 @@ fn main() {
         let mut off = 0u32;
         let mut was_tree = false;
         let mut gesture = Gesture::default();
-        let mut tree_slider = -1.0f32;
+        let mut slips = Vec::<Slip>::new();
         let mut covers = Vec::<Rect>::new();
         let mut last = Instant::now();
         let mut pointer_ready = false;
@@ -1408,7 +1415,7 @@ fn main() {
             clear: false,
             quit: false,
             tree: true,
-            tree_x: 0.92,
+
             scale: 1.35,
             behind: true,
         };
@@ -1544,6 +1551,7 @@ fn main() {
             // A snowball drag only needs current cursor coordinates.
             let refresh = start >= next_scan
                 || fg != last_fg
+                || surf.iter().any(|s| s.key != 0 && IsIconic(s.key as H) != 0)
                 || start < follow_until
                 || (down(1) && held.is_empty() && rolling.is_none() && tree.grab.is_none())
                 || scan_settings != (set.on_windows, set.behind);
@@ -1576,6 +1584,21 @@ fn main() {
                         }
                     }
                 }
+                for (i, old) in surf.iter().enumerate() {
+                    if old.key == 0 || new.iter().any(|s| s.key == old.key) {
+                        continue;
+                    }
+                    remove_sill(
+                        &surf,
+                        i,
+                        &mut heaps,
+                        &mut slips,
+                        &mut rng,
+                        sw,
+                        set.on_windows,
+                    );
+                    mounds.retain(|m| m.on != old.key);
+                }
                 surf = new;
 
                 heaps.retain(|k, _| *k == 0 || IsWindow(*k as H) != 0);
@@ -1588,7 +1611,7 @@ fn main() {
             let panel_visible = panel.is_exposed() && GetWindowRect(panel.win, &mut pr) != 0;
             if set.tree != was_tree {
                 tree = Tree {
-                    x: set.tree_x * sw,
+                    x: tree.x,
                     y: -4.,
                     vy: 2.,
                     bend: -4.,
@@ -1597,11 +1620,6 @@ fn main() {
             }
             was_tree = set.tree;
             tree.scale = set.scale;
-            if set.tree && (set.tree_x != tree_slider || tree.x < 0.0) {
-                tree.x = set.tree_x * sw;
-                tree.vx = 0.0;
-                tree_slider = set.tree_x;
-            }
             tree.covers.clone_from(&covers);
             if panel_visible {
                 tree.covers.push(pr);
@@ -1676,6 +1694,7 @@ fn main() {
                         }
                     }
                 }
+                slips.retain_mut(|p| p.step(floor));
                 for p in puffs.iter_mut() {
                     let before_y = p.y;
                     p.vy += 0.38 * DT;
@@ -1793,6 +1812,9 @@ fn main() {
                             if let Some(b) = balls.iter_mut().find(|b| b.id == id) {
                                 move_held(b, (mx, my), (ox, oy), (throw_x, throw_y), sw, floor);
                             }
+                        }
+                        if let Some(h) = heaps.get(&0) {
+                            floor_contact(&mut balls, &held, floor, h);
                         }
                         release(&mut balls, &held);
                         rolling = None;
@@ -1920,11 +1942,13 @@ fn main() {
                         }
                     }
                 }
+                if let Some(h) = heaps.get(&0) {
+                    floor_contact(&mut balls, &held, floor, h);
+                }
                 if set.tree {
                     tree.step(mx, my, floor, sw, weather.wind);
-                    if tree.grab.is_some() || tree.vx.abs() > 0.001 {
-                        set.tree_x = tree.x / sw;
-                        tree_slider = set.tree_x;
+                    if let Some(h) = heaps.get_mut(&0) {
+                        clear_base(&tree, floor, h, &mut puffs, &mut rng);
                     }
                 }
                 let want = if l || r {
@@ -1994,7 +2018,7 @@ fn main() {
                 let Some(heap) = heaps.get(&s.key) else {
                     continue;
                 };
-                if s.y <= MIN_SILL_Y {
+                if s.y <= MIN_SILL_Y || (s.key != 0 && s.y >= floor) {
                     continue;
                 }
                 let radius = if s.key == 0 || IsZoomed(s.key as H) != 0 {
@@ -2010,7 +2034,9 @@ fn main() {
                     }
                     let base = s.y + corner_drop(s, x as f32, radius);
                     let top = base - v;
-                    for y in top.floor() as i32..(base.ceil() as i32 + i32::from(s.key != 0)) {
+                    for y in (top.floor() as i32).max(0)
+                        ..(base.ceil() as i32 + i32::from(s.key != 0)).min(floor as i32)
+                    {
                         let color = art::grain(x - s.l as i32, y - s.y as i32);
                         cv.blend(
                             x,
@@ -2067,11 +2093,14 @@ fn main() {
                     }
                 }
             }
+            for s in &slips {
+                s.draw(&mut cv, floor);
+            }
             for p in &puffs {
                 cv.disc(
                     p.x,
                     p.y,
-                    (0.75 + 1.45 * (p.x * 0.08).sin().abs()) * (p.life as f32 / 7.0).min(1.0),
+                    p.size * ease(p.life as f32 / if p.size > 2.0 { 16. } else { 7. }),
                     0xF2F5FA,
                     (p.life as f32 / 8.0).min(0.95),
                 );
@@ -2097,6 +2126,7 @@ fn main() {
             let busy = rolling.is_some()
                 || start < active_until
                 || balls.iter().any(|b| b.join > 0 && b.join < 42)
+                || !slips.is_empty()
                 || puffs.len() > 10
                 || balls.iter().any(|b| b.vx.abs() + b.vy.abs() > 0.15)
                 || (set.tree && tree.speed.abs() + tree.vx.abs() + tree.vy.abs() > 0.12)
@@ -2711,6 +2741,108 @@ mod motion {
         }
     }
     #[test]
+    fn fast_diagonal_drag_and_release() {
+        for dir in [-1., 1.] {
+            let mut w = World::default();
+            w.add(340., 583., 17.);
+            w.run(4);
+            w.add(340. - 70. * dir, 490., 13.);
+            let held = [(2, 0., 0.)];
+            for k in 0..=10 {
+                let b = w.balls.iter_mut().find(|b| b.id == 2).unwrap();
+                move_held(
+                    b,
+                    (340. - dir * (70. - 7. * k as f32), 490. + 7. * k as f32),
+                    (0., 0.),
+                    (22. * dir, 22.),
+                    800.,
+                    600.,
+                );
+                w.advance(1, &held);
+                assert_eq!(w.balls.len(), 2);
+                assert!(w.puffs.is_empty());
+            }
+            release(&mut w.balls, &held);
+            w.run(60);
+            assert_eq!(w.balls[1].under, 1);
+        }
+    }
+    #[test]
+    fn low_stack_landing_sends_powder_sideways() {
+        let mut w = made();
+        // World retains particles between ticks. Isolate the landing from assembly.
+        w.puffs.clear();
+        for b in &mut w.balls {
+            b.y -= 28.;
+            b.on = AIR;
+        }
+        w.run(42);
+        assert_eq!(w.balls.len(), 2);
+        assert_eq!(w.balls[1].under, 1);
+        assert!(!w.puffs.is_empty() && w.puffs.len() <= 12);
+        assert!(w
+            .puffs
+            .iter()
+            .all(|p| p.vy.abs() < 0.8 && (p.x - 340.) * p.vx > 0.));
+    }
+    #[test]
+    fn high_windows_catch_real_flakes() {
+        for y in [1., 4., 12., 21., 43.] {
+            let s = Surface {
+                key: 3,
+                l: 0.,
+                r: 400.,
+                y,
+                bottom: 420.,
+            };
+            let mut heaps = HashMap::from([(3, vec![0.; len_of(&s)])]);
+            let mut weather = Weather::default();
+            let mut rng = Rng(177);
+            for _ in 0..120 * 14 {
+                weather.advance(0.8, 0.1, 400., 700., &mut rng);
+                weather.settle(std::slice::from_ref(&s), &mut heaps, &mut rng, 700., None);
+            }
+            assert!(heaps[&3].iter().sum::<f32>() > 1.);
+            assert!(depth(&s, &heaps[&3], 124.) <= y);
+        }
+    }
+    #[test]
+    fn bottom_contact_is_stable_before_and_after_release() {
+        let mut a = [Ball {
+            id: 1,
+            r: 18.,
+            ..Default::default()
+        }];
+        let held = [(1, 0., 0.)];
+        for y in 550..650 {
+            move_held(&mut a[0], (300., y as f32), (0., 0.), (0., 22.), 800., 600.);
+            floor_contact(&mut a, &held, 600., &[11.; 201]);
+            assert_eq!(a[0].y, (y as f32).min(571.));
+        }
+        release(&mut a, &held);
+        assert_eq!(a[0].y, 571.);
+        assert_eq!(a[0].vy, 0.);
+    }
+    #[test]
+    fn dragged_tree_parts_the_snow() {
+        let mut t = Tree {
+            x: 400.,
+            y: 300.,
+            vy: 9.,
+            scale: 1.4,
+            ..Default::default()
+        };
+        let mut h = [10.; 201];
+        let mut ps = vec![];
+        let mut rng = Rng(713);
+        for _ in 0..300 {
+            t.step(0., 0., 600., 800., 0.);
+            clear_base(&t, 600., &mut h, &mut ps, &mut rng);
+        }
+        assert_eq!(h[100], 0.);
+        assert!(h[93] > 10. && h[107] > 10. && !ps.is_empty());
+    }
+    #[test]
     fn drag_one_ball_through_the_base() {
         let mut w = made();
         w.add(319., 586., 13.);
@@ -3027,5 +3159,54 @@ mod weather_tests {
         assert!((65..=120).contains(&w.flakes.len()));
         assert!(w.flakes.iter().any(|f| f.vx > 0.0));
         assert!(w.flakes.iter().any(|f| f.vx < 0.0));
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn minimize_real_window() {
+    unsafe {
+        extern "system" {
+            fn DestroyWindow(h: H) -> i32;
+        }
+        let win = CreateWindowExW(
+            0x08000008,
+            wide("STATIC").as_ptr(),
+            wide("SnowRust test").as_ptr(),
+            0x00cf0000,
+            420,
+            4,
+            318,
+            122,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        assert!(!win.is_null());
+        let key = win as usize;
+        ShowWindow(win, 4);
+        let before = scan(null_mut(), 1920., 1032.);
+        ShowWindow(win, 7);
+        let iconic = IsIconic(win) != 0;
+        let after = scan(null_mut(), 1920., 1032.);
+        DestroyWindow(win);
+        let i = before.iter().position(|s| s.key == key).unwrap();
+        assert!(iconic && !after.iter().any(|s| s.key == key));
+        let s = &before[i];
+        let mut heaps = HashMap::from([(key, vec![5.; len_of(s)])]);
+        let mut drops = vec![];
+        remove_sill(
+            &before,
+            i,
+            &mut heaps,
+            &mut drops,
+            &mut Rng(525),
+            1920.,
+            true,
+        );
+        println!("DWM top={} falling groups={}", s.y, drops.len());
+        assert!(s.y > 0. && s.y < 22. && !drops.is_empty() && heaps.is_empty());
     }
 }

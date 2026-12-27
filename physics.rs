@@ -2,8 +2,8 @@ use super::*;
 
 pub(super) const HZ: f32 = 120.0;
 pub(super) const DT: f32 = 30.0 / HZ; // velocities in pixels per 1/30 second
-pub(super) const MAXR: f32 = 19.0;
-pub(super) const SEED: f32 = 6.5;
+pub(super) const MAXR: f32 = 22.0;
+pub(super) const SEED: f32 = 7.5;
 pub(super) const TREE_H: f32 = 140.0;
 const PACK: f32 = 0.78;
 pub(super) const AIR: usize = usize::MAX;
@@ -114,7 +114,7 @@ impl Weather {
                     let col = c.min(h.len() - 1);
                     // Broader, wind-shaped ridges build where crystals land, tapering near capacity.
                     let ridge = if s.key == 0 {
-                        18.5 + 1.8 * (f.x / 55.0).sin() + 1.1 * (f.x / 17.0).cos()
+                        8.6 + 1.7 * (f.x / 55.0).sin() + 1.2 * (f.x / 17.0).cos()
                     } else {
                         capacity(col, s.key)
                     };
@@ -170,6 +170,11 @@ pub(super) fn settle_bank(
     if let Some(last) = h.last_mut() {
         *last -= left;
     }
+    if s.key == 0 && tick % 60 == 0 {
+        for v in h.iter_mut() {
+            *v -= (*v - 11.).max(0.) * 0.06;
+        }
+    }
     if s.key == 0 || h.len() < 4 {
         return;
     }
@@ -199,6 +204,7 @@ pub(super) fn settle_bank(
         h[k] = (h[k] - count as f32 * 0.22).max(0.);
         for _ in 0..count {
             ps.push(Puff {
+                size: 0.8 + 1.15 * rng.f(),
                 x: edge + sign * (0.1 + rng.f()),
                 y: y + rng.f() * 2.,
                 vx: sign * (0.18 + 0.8 * rng.f()),
@@ -228,7 +234,11 @@ pub(super) fn depth(s: &Surface, h: &[f32], x: f32) -> f32 {
         at(c + 2),
         p.fract(),
     )
-    .min(MAXH)
+    .min(if s.key == 0 {
+        MAXH
+    } else {
+        s.y.max(0.).min(MAXH)
+    })
 }
 
 pub(super) fn deposit(h: &mut [f32], c: usize, amount: f32) {
@@ -277,7 +287,7 @@ pub(super) fn seed(s: &Surface, h: &mut [f32], x: f32, id: u32) -> Option<Ball> 
     let range = c.saturating_sub(6)..(c + 7).min(h.len());
     let available = range.clone().map(|k| h[k] * STEP).sum::<f32>();
     let area = SEED * SEED * std::f32::consts::PI / PACK;
-    if available < area * 0.38 {
+    if available < area * 0.28 {
         return None;
     }
     let fraction = (area / available).min(0.91);
@@ -329,23 +339,48 @@ pub(super) fn gaze(b: &mut Ball, mx: f32, my: f32) {
     b.look_y += (follow * dy / scale - b.look_y) * k;
 }
 
-pub(super) const TIERS: [(f32, f32, f32); 4] = [
-    (15.4, 57.4, 40.6),
-    (43.4, 85.4, 32.9),
-    (71.4, 109.2, 25.9),
-    (96.6, 130.2, 18.2),
-];
+// Branch contacts share their coordinates with the visible snow ridges.
+pub(super) fn branch(i: usize) -> (f32, f32, f32, f32) {
+    let (x, y, span) = [
+        (0., 130., 6.),
+        (2., 117., 7.),
+        (6., 108., 7.),
+        (8., 99., 11.),
+        (13., 87., 11.),
+        (17., 75., 12.),
+        (20., 62., 13.),
+        (25., 49., 14.),
+        (30., 36., 16.),
+        (34., 19., 16.),
+    ][i / 2];
+    let sign = if i % 2 == 0 { -1. } else { 1. };
+    (
+        sign * x,
+        y + if i % 2 == 0 { 0. } else { -0.55 },
+        sign,
+        span,
+    )
+}
+pub(super) fn branch_height(i: usize, q: f32) -> Option<f32> {
+    let (offset, up, side, len) = branch(i);
+    let x = offset + len * q * side;
+    let u = up - 1.85 * q + 0.47 * ((i as f32) * 1.7 + q * 9.).sin() * q;
+    (0..15)
+        .map(|j| u - j as f32 * 0.45)
+        .find(|&a| art::fir_hit(x, a))
+}
 pub(super) fn tree_half(up: f32) -> f32 {
-    let mut width: f32 = if (0.0..19.0).contains(&up) { 5.6 } else { 0.0 };
-    for (lo, hi, w) in TIERS {
-        if up >= lo && up < hi {
-            width = f32::max(width, w * (hi - up) / (hi - lo));
-        }
+    if !(0.0..=TREE_H).contains(&up) {
+        return 0.;
     }
-    if (126.0..=TREE_H).contains(&up) {
-        width = f32::max(width, 6.0);
+    if up < 8. {
+        return 3.0;
     }
-    width
+    (0..10)
+        .map(|k| branch(k * 2 + 1))
+        .filter(|(_, y, _, _)| *y + 2. >= up && *y - 15. <= up)
+        .map(|(x, y, _, span)| x + span - ((y - up) * 0.21).abs())
+        .fold(3., f32::max)
 }
 #[derive(Default)]
 pub(super) struct Tree {
@@ -357,7 +392,7 @@ pub(super) struct Tree {
     pub scale: f32,
     pub bend: f32,
     pub speed: f32,
-    pub load: [f32; 8],
+    pub load: [f32; 20],
     pub grab: Option<(f32, f32)>,
 }
 impl Tree {
@@ -376,7 +411,7 @@ impl Tree {
             return false;
         }
         let u = (self.y - y) / self.size();
-        (self.axis(u) - x).abs() < tree_half(u) * self.size()
+        art::fir_hit((x - self.axis(u)) / self.size(), u)
     }
     fn catch(&mut self, x: f32, y: f32, old: f32) -> bool {
         let z = self.size();
@@ -386,22 +421,29 @@ impl Tree {
         if self.covers.iter().any(|r| in_rect(r, x, y)) {
             return false;
         }
-        for (i, (lo, hi, w)) in TIERS.into_iter().enumerate().rev() {
-            let d = (x - self.axis((self.y - y) / z)) / z;
-            let top = self.y - (hi - d.abs() * (hi - lo) / w) * z;
-            if d.abs() < w && old <= top && y >= top {
-                let idx = 2 * i + usize::from(d > 0.0);
-                if self.load[idx] >= 1.0 {
-                    return false;
-                }
-                self.load[idx] = (self.load[idx] + 0.11).min(1.0);
+        for i in 0..self.load.len() {
+            let (x0, u, side, len) = branch(i);
+            let q = (((x - self.axis(u)) / z - x0) * side / len).clamp(0., 1.);
+            let d = ((x - self.axis(u)) / z - x0) * side;
+            if d < -0.7 || d > len + 0.7 {
+                continue;
+            }
+            if (self.y - y - u * z).abs() > 12. * z {
+                continue;
+            }
+            let Some(at) = branch_height(i, q) else {
+                continue;
+            };
+            let top = self.y - (at + self.load[i] * 1.45) * z;
+            if old <= top && y >= top && self.load[i] < 0.96 {
+                self.load[i] = (self.load[i] + 0.18).min(1.);
                 return true;
             }
         }
         false
     }
     pub fn step(&mut self, mx: f32, my: f32, floor: f32, sw: f32, wind: f32) {
-        let edge = (46.0 * self.size()).min(sw * 0.5);
+        let edge = (52.0 * self.size()).min(sw * 0.5);
         let prev = self.vx;
         if let Some((ox, oy)) = self.grab {
             let x = (mx + ox).clamp(edge, sw - edge);
@@ -479,30 +521,38 @@ impl Tree {
                 b.vy *= 0.62;
             }
         }
-        impulse > 12.0
+        !held && impulse > 12.0
     }
     pub fn shed(&mut self, puffs: &mut Vec<Puff>, rng: &mut Rng) {
-        if self.speed.abs() < 2.1 {
+        let shaken = self.speed.abs() > 2.1;
+        if !shaken && rng.f() > 0.018 {
             return;
         }
-        for (i, (lo, _, w)) in TIERS.into_iter().enumerate() {
-            for j in 0..2 {
-                let idx = 2 * i + j;
-                if self.load[idx] < 0.08 {
-                    continue;
-                }
-                let side = if j == 0 { -1.0 } else { 1.0 };
-                let x = self.axis(lo) + side * w * 0.82 * self.size();
-                for _ in 0..(self.load[idx] * 6.0).ceil() as usize {
-                    puffs.push(Puff {
-                        x,
-                        y: self.y - lo * self.size(),
-                        vx: side * (rng.f() + 0.5) + self.vx * 0.35,
-                        vy: -rng.f() * 1.4,
-                        life: 22,
-                    });
-                }
-                self.load[idx] = 0.0;
+        for i in 0..self.load.len() {
+            let load = self.load[i];
+            if load < 0.08 || (!shaken && load < 0.52) {
+                continue;
+            }
+            let (x0, up, side, len) = branch(i);
+            let x = self.axis(up) + (x0 + side * len * 0.86) * self.size();
+            let y = self.y - (up - 1.8) * self.size();
+            if self.covers.iter().any(|r| in_rect(r, x, y)) {
+                continue;
+            }
+            let loss = if shaken { load } else { 0.28 };
+            for _ in 0..(loss * 7.).ceil() as usize {
+                puffs.push(Puff {
+                    size: 0.64 + rng.f() * 1.18,
+                    x: x + rng.f() * 3. - 1.5,
+                    y,
+                    vx: side * (0.22 + rng.f() * 0.7) + self.vx * 0.18,
+                    vy: 0.12 + rng.f() * 0.9,
+                    life: 25,
+                });
+            }
+            self.load[i] -= loss;
+            if !shaken {
+                break;
             }
         }
     }
@@ -747,6 +797,7 @@ pub(super) fn powder_spray(
     let amount = distance * 0.18;
     for _ in 0..(amount + rng.f()).min(6.0) as u32 {
         ps.push(Puff {
+            size: 0.65 + 1.12 * rng.f(),
             x: x + rng.f() * 4.0 - 2.0,
             y: y - 0.5,
             vx: speed.clamp(-10.0, 10.0) * (0.09 + rng.f() * 0.21) + rng.f() * 1.5 - 0.75,
@@ -803,7 +854,15 @@ pub(super) fn release(balls: &mut [Ball], held: &[(u32, f32, f32)]) {
     let a = balls[i];
     if let Some(target) = balls
         .iter()
-        .filter(|p| p.id != a.id && socket(&a, p))
+        .filter(|p| {
+            p.id != a.id
+                && (socket(&a, p)
+                    || (p.on != AIR
+                        && !p.top
+                        && (p.x - a.x).abs() < 0.76 * (a.r + p.r)
+                        && (p.y - a.y) > 0.27 * (a.r + p.r)
+                        && (p.y - a.y) < a.r + p.r + 16.))
+        })
         .min_by(|b, c| (b.x - a.x).abs().total_cmp(&(c.x - a.x).abs()))
         .copied()
     {

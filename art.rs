@@ -34,58 +34,11 @@ fn glow(cv: &mut Canvas, x: f32, y: f32, r: f32, color: u32, alpha: f32) {
         }
     }
 }
-fn star(cv: &mut Canvas, x: f32, y: f32, angle: f32, t: f32) {
-    glow(cv, x, y, 17.0, 0xFFAC32, 0.29 + 0.07 * (t * 2.6).cos());
-    let point = |i: i32| {
-        let a = std::f32::consts::PI * (i as f32 / 5.0 - 0.5) + angle;
-        let r = if i % 2 == 0 { 8.8 } else { 3.95 };
-        (a.cos() * r, a.sin() * r)
-    };
-    for j in -10..=10 {
-        for i in -10..=10 {
-            let (px, py) = (x as i32 + i, y as i32 + j);
-            let (a, b) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
-            let mut p = (b.atan2(a) + std::f32::consts::FRAC_PI_2 - angle)
-                .rem_euclid(std::f32::consts::TAU)
-                * 5.0
-                / std::f32::consts::PI;
-            p = p.min(9.999);
-            let k = p.floor() as i32;
-            let (u, v) = point(k);
-            let (du, dv) = point(k + 1);
-            let d = ((du - u) * (b - v) - (dv - v) * (a - u))
-                / ((du - u).powi(2) + (dv - v).powi(2)).sqrt();
-            let col = [
-                0xFFD357, 0xFFF1A0, 0xF7A934, 0xFFE070, 0xDF8326, 0xFFBD42, 0xFFED86, 0xFFCC46,
-                0xFFFADB, 0xFFEC89,
-            ][k as usize];
-            cv.blend(px, py, col, 0.5 + d);
-        }
-    }
-    cv.disc(x - 0.65, y - 0.65, 1.15, 0xFFFFEA, 0.94);
-}
-fn ornament(cv: &mut Canvas, x: f32, y: f32, r: f32, colors: (u32, u32)) {
-    stroke(
-        cv,
-        (x, y - r - 1.8),
-        (x, y - r + 0.6),
-        0.74,
-        1.0,
-        0xF5BB58,
-        1.0,
-    );
-    cv.disc(x + 0.5, y + 0.9, r + 0.42, 0x081D1B, 0.68);
-    cv.disc(x, y, r, colors.0, 1.0);
-    cv.disc(x - r * 0.12, y - r * 0.17, r * 0.82, colors.1, 1.0);
-    cv.disc(x - r * 0.32, y - r * 0.41, r * 0.245, 0xFFF4DC, 0.93);
-    cv.disc(x + r * 0.27, y + r * 0.52, r * 0.17, colors.1, 0.94);
-}
-
 pub(super) fn flake(cv: &mut Canvas, f: &Flake, amount: f32) {
     let near = ((f.r - 0.61) / 0.83).clamp(0.0, 1.0);
     let r = f.r * (1.08 + 0.28 * amount);
     let light = 0.5 + 0.5 * (f.p * 2.0).sin();
-    let a = (0.47 + 0.34 * near + 0.14 * light) * ease(f.y / 50.0);
+    let a = (0.47 + 0.34 * near + 0.14 * light) * ease((f.y + 1.) / 9.0);
     let c = tint(0xCED6DF, 0xFFFFFF, near + 0.32 * light);
     if near > 0.38 {
         cv.disc(f.x, f.y, 1.55 * r, 0xC2D0E5, 0.11 * a);
@@ -102,301 +55,138 @@ pub(super) fn flake(cv: &mut Canvas, f: &Flake, amount: f32) {
         );
     }
 }
-// Project each drooping bough from a helical arrangement on a tapered trunk.
-// The seed is fixed. Changes to the snow load don't reshuffle the needles.
-fn canopy(cv: &mut Canvas, tree: &Tree) {
-    let z = tree.size();
-    let at = |x: f32, h: f32| (tree.x + x * z, tree.y - h * z);
-    let mut rng = Rng(0xe8712b03);
-    stroke(
-        cv,
-        at(0., 4.),
-        at(0., 127.),
-        3.8 * z,
-        0.45 * z,
-        0x392419,
-        1.,
-    );
-    for i in -3..=3 {
-        let x = i as f32;
-        stroke(
-            cv,
-            at(x, 1.8 + rng.f() * 2.),
-            at(x * 0.52, 41.),
-            0.62 * z,
-            0.23 * z,
-            tint(0x231814, 0x986338, 0.8 * rng.f() - x * 0.09),
-            1.,
-        );
-    }
-    // Staggered whorls: open space between boughs, uneven new growth,
-    // an off-centre leader and longer lower branches on the windward side.
-    let mut limbs = Vec::with_capacity(108);
-    let whorls = [
-        (27., 43., 0.93, 0.66),
-        (34., 36., 0.72, 1.12),
-        (46., 37., 1.12, 0.72),
-        (54., 31., 0.61, 1.12),
-        (66., 30., 1.08, 0.85),
-        (72., 22., 0.92, 1.18),
-        (84., 22., 0.77, 1.19),
-        (95., 19., 1.09, 0.70),
-        (100., 13., 0.85, 1.16),
-        (110., 12., 1.13, 0.77),
-        (118., 8., 0.74, 1.17),
-        (125., 4., 0.84, 1.06),
-    ];
-    for (i, (origin, radius, left, right)) in whorls.into_iter().enumerate() {
-        for n in 0..9 {
-            let h = origin + 6.0 * (rng.f() - 0.5);
-            let f = ((129. - h) / 102.).clamp(0., 1.);
-            let theta = i as f32 * 2.17 + n as f32 * 0.69813 + 0.38 * (rng.f() - 0.5);
-            let (sx, sz) = theta.sin_cos();
-            let side = if sx < 0. { left } else { right };
-            let length = (radius * side * (0.69 + 0.44 * rng.f())).min(43.5);
-            let lean = 1.8 * (0.079 * h).sin() + 3.6 * (1. - f).powi(2) - 1.0;
-            let depth = length * sz;
-            let tier = if h < 55. {
-                0
-            } else if h < 82. {
-                1
-            } else if h < 105. {
-                2
-            } else {
-                3
-            };
-            let snow = tree.load[2 * tier + usize::from(sx > 0.)];
-            let drop = length * (0.14 + 0.22 * rng.f()) + snow * 2.6 - 3.8 * (1. - f);
-            let drop = drop.min(h - 12.);
-            limbs.push((depth + 0.16 * h, h, f, sx, sz, length, lean, drop, snow));
-        }
-    }
-    limbs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, h, f, sx, sz, len, lean, drop, snow) in limbs {
-        let az = 0.22 * (rng.f() - 0.5);
-        let bend = (rng.f() - 0.5) * 6.4;
-        let branch = |q: f32| {
-            let lateral = lean + len * q * (sx + az * q) + bend * q * (1. - q);
-            let height = h - drop * q * (1.68 - 0.68 * q) - len * q * sz * 0.14
-                + q.powi(5) * (1.2 + 2.4 * f);
-            at(lateral, height)
-        };
-        let light = (0.45 + 0.16 * sz - 0.19 * sx + 0.24 * (rng.f() - 0.5)).clamp(0.08, 0.94);
-        let thick = z * (0.6 + 1.15 * f);
-        for n in 0..5 {
-            let u = n as f32 * 0.2;
-            stroke(
-                cv,
-                branch(u),
-                branch(u + 0.2),
-                thick * (1. - u),
-                thick * (0.82 - u),
-                0x10241A,
-                1.,
-            );
-        }
-        let count = (6. + len * 0.33) as usize;
-        for k in 0..count {
-            let q = (k as f32 + 0.37) / count as f32;
-            let (x, y) = branch(q);
-            for sign in [-1.0f32, 1.] {
-                let extent = z * (2.4 + 8.6 * f.sqrt()) * (0.53 + 0.78 * rng.f()) * (1. - 0.49 * q);
-                let dx = extent * (0.42 * sx + sign * (0.28 + 0.42 * sz.abs() + 0.21 * rng.f()));
-                let dy = extent
-                    * (0.11 + 0.57 * f - 0.73 * sign * sx - 0.49 * q * q + 0.39 * (rng.f() - 0.5));
-                let foliage = light * (0.40 + 0.64 * q) + 0.22 * rng.f() - 0.16 * dy / extent;
-                let mid = (x + dx * 0.52, y + dy * 0.60 + 0.46 * z);
-                let end = (x + dx, y + dy - 0.65 * z);
-                let green = tint(0x071916, 0x497C57, foliage);
-                stroke(cv, (x, y), mid, z * (0.84 + 0.45 * f), 0.76 * z, green, 1.);
-                stroke(cv, mid, end, 0.86 * z, 0.08, green, 1.);
-                for n in 0..8 {
-                    let p = (n as f32 + 0.5) / 8.;
-                    let v = if n % 2 == 0 { 1. } else { -1. };
-                    let px = x + p * dx;
-                    let py = y + p * dy + z * p * (1.9 - 2.55 * p);
-                    let length = (1.25 + 1.65 * rng.f()) * z;
-                    let ex = px + length * (dx / extent * 0.8 + v * dy / extent * 0.7);
-                    let ey = py + length * (dy / extent * 0.62 - v * dx / extent * 0.94 - 0.18);
-                    let sun = foliage * (0.53 + 0.48 * rng.f()) + 0.22 * (py - ey) / length;
-                    let needle = tint(0x051E19, if sign < 0. { 0xA5BA83 } else { 0x78A88F }, sun);
-                    stroke(cv, (px, py), (ex, ey), 0.33 * z, 0.04, needle, 0.97);
-                }
-                if snow > 0.02 && q > 0.43 && q < 0.94 && sign * sx > 0.0 {
-                    let r = (1.05 + 0.66 * f) * snow * z;
-                    stroke(
-                        cv,
-                        (x, y - z * 0.3),
-                        (mid.0, mid.1 - z * 0.56),
-                        r,
-                        r * 0.67,
-                        0x96ACBC,
-                        0.88,
-                    );
-                    stroke(
-                        cv,
-                        (x, y - z * 0.96),
-                        (mid.0, mid.1 - z * 1.21),
-                        r * 0.83,
-                        r * 0.50,
-                        0xE7F0F3,
-                        0.93,
-                    );
-                }
-            }
-        }
-    }
+// Vecteezy 52934430, premultiplied BGRA from the supplied transparent PNG.
+const FIR: &[u8; 384 * 384 * 4] = include_bytes!("fir.bgra");
+fn pixel(x: usize, y: usize) -> u32 {
+    let i = (y * 384 + x) * 4;
+    u32::from_le_bytes(FIR[i..i + 4].try_into().unwrap())
 }
-// Rebuild the projected needles only when the scale or snow load changes.
-// The animated trunk, flexible tips and ornaments still follow the simulation.
+pub(super) fn fir_hit(x: f32, u: f32) -> bool {
+    let col = (192. + x * 374. / TREE_H).round();
+    let row = (379. - u * 374. / TREE_H).round();
+    (0.0..384.).contains(&col)
+        && (0.0..384.).contains(&row)
+        && pixel(col as usize, row as usize) >> 24 > 48
+}
 pub(super) struct Fir {
-    image: Canvas,
-    scale: f32,
-    snow: [f32; 8],
+    size: usize,
+    cache: Vec<u32>,
 }
 impl Fir {
     pub fn new() -> Self {
-        let (w, h) = (280, 330);
         Self {
-            image: Canvas {
-                px: Box::leak(vec![0u32; w * h].into_boxed_slice()),
-                w: w as i32,
-                h: h as i32,
-                dirty: Vec::new(),
-            },
-            scale: 0.0,
-            snow: [0.0; 8],
+            size: 0,
+            cache: Vec::new(),
         }
     }
-    pub fn draw(&mut self, cv: &mut Canvas, tree: &Tree, tick: u32) {
-        let z = tree.size();
-        let t = tick as f32 / HZ;
-        let base = tree.y;
-        let w = 59.0 * z + 22.0;
-        cv.mark(tree.x - w, base - 141.0 * z - 20.0, tree.x + w, base + 2.0);
-        if tree.covers.iter().any(|r| {
-            in_rect(r, tree.x - w, base - 141.0 * z - 20.0) && in_rect(r, tree.x + w, base - 1.0)
-        }) {
+    fn resample(&mut self, n: usize) {
+        if n == self.size {
             return;
         }
-        if z != self.scale || self.snow != tree.load {
-            self.image.px.fill(0);
-            self.image.dirty.clear();
-            canopy(
-                &mut self.image,
-                &Tree {
-                    x: 140.0,
-                    y: 325.0,
-                    scale: z,
-                    load: tree.load,
-                    ..Default::default()
-                },
-            );
-            self.scale = z;
-            self.snow = tree.load;
+        self.size = n;
+        self.cache.resize(n * n, 0);
+        let scale = 384. / n as f32;
+        for y in 0..n {
+            for x in 0..n {
+                let mut a = 0;
+                let mut b = 0;
+                for dy in [0.25, 0.75] {
+                    for dx in [0.25, 0.75] {
+                        let p = pixel(
+                            ((x as f32 + dx) * scale) as usize,
+                            ((y as f32 + dy) * scale) as usize,
+                        );
+                        a += p & 0xff00ff;
+                        b += (p >> 8) & 0xff00ff;
+                    }
+                }
+                self.cache[y * n + x] = ((a >> 2) & 0xff00ff) | (((b >> 2) & 0xff00ff) << 8);
+            }
         }
-        let width = (58.0 * z).ceil() as i32;
-        for row in -2..(TREE_H * z).ceil() as i32 {
-            let y = base.round() as i32 - row;
+    }
+    pub fn draw(&mut self, cv: &mut Canvas, t: &Tree, tick: u32) {
+        let z = t.size();
+        let n = (TREE_H * z * 384. / 374.).round() as usize;
+        let top = t.y - (379. * n as f32 / 384.).round();
+        let pad = n as f32 * 0.5 + 26.;
+        if t.y < 0.
+            || t.covers
+                .iter()
+                .any(|r| in_rect(r, t.x - pad, top) && in_rect(r, t.x + pad, t.y))
+        {
+            return;
+        }
+        self.resample(n);
+        cv.mark(t.x - pad, top - 7., t.x + pad, t.y + 5.);
+        for j in 0..n {
+            let y = top.round() as i32 + j as i32;
             if y < 0 || y >= cv.h {
                 continue;
             }
-            let u = row as f32 / z;
-            let offset = tree.axis(u) + u.clamp(0.0, 100.0) * 0.005 * (1.7 * t + u * 0.053).sin();
-            let x = offset.floor() as i32;
-            let l = (-width).max(-x);
-            let r = width.min(cv.w - x);
-            if r <= l {
-                continue;
-            }
-            let f = ((offset - x as f32) * 256.0) as u32;
-            let src = ((325 - row) * 280 + 140 + l) as usize;
-            let dst = (y * cv.w + x + l) as usize;
-            let blend = |a: u32, b: u32| {
-                let mask = 0x00ff00ff;
-                let lerp = |a: u32, b: u32| (((a & mask) * (256 - f) + (b & mask) * f) >> 8) & mask;
-                lerp(a, b) | (lerp(a >> 8, b >> 8) << 8)
-            };
-            for k in 0..(r - l) as usize {
-                cv.px[dst + k] = blend(self.image.px[src + k], self.image.px[src + k - 1]);
-            }
-        }
-        let at = |up: f32, dx: f32| (tree.axis(up) + dx * z, base - up * z);
-        // Anchor ornaments and lights to opaque foliage, even on sparse branches.
-        let anchor = |up: f32, mut dx: f32| {
-            let y = (325. - up * z).round().clamp(0., 329.) as usize;
-            for _ in 0..12 {
-                let x = (140. + dx * z).round().clamp(0., 279.) as usize;
-                if self.image.px[y * 280 + x] >> 24 > 162 {
-                    break;
+            let u = (t.y - y as f32) / z;
+            let left = t.axis(u) - n as f32 * 0.5;
+            let ix = left.floor() as i32;
+            let f = ((left - ix as f32) * 256.) as u32;
+            let row = &self.cache[j * n..(j + 1) * n];
+            for i in (n / 8).max(1)..(n - n / 8) {
+                let x = ix + i as i32;
+                if x < 0 || x >= cv.w {
+                    continue;
                 }
-                dx *= 0.92;
+                let (a, b) = (row[i], row[i - 1]);
+                if a | b == 0 {
+                    continue;
+                }
+                let mix = |a: u32, b: u32| {
+                    (((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8) & 0xff00ff
+                };
+                cv.px[(y * cv.w + x) as usize] = mix(a, b) | (mix(a >> 8, b >> 8) << 8);
             }
-            at(up, dx)
-        };
-        // A loose strand winds behind the trunk and reappears between branches.
-        let mut rng = Rng(93456);
-        for i in 0..93 {
-            let theta = i as f32 * 0.398 + 0.64 + rng.f() * 0.32;
-            let (sx, sz) = theta.sin_cos();
-            let h = 16.2 + i as f32 * 1.13 + 6.3 * rng.f() - sz * 4.2;
-            let xoff = (129. - h) * 0.323 * sx + 2.0 * (0.071 * h).sin() + 1.4 * (rng.f() - 0.5);
-            if sz < -0.19 || h < 15. {
-                continue;
-            }
-            let (x, y) = anchor(h, xoff);
-            let c = if i % 4 == 0 { 0xFF9D39 } else { 0xFFCA63 };
-            let l = (0.62 + 0.27 * (1.35 * t + theta * 3.3).sin() + 0.11 * rng.f())
-                * (0.68 + 0.32 * sz);
-            glow(cv, x, y, z * 4.9, c, l * 0.35);
-            glow(cv, x, y, z * 2.3, 0xFFBF57, l * 0.84);
-            cv.disc(x, y, z * 0.58, 0xFFF8CE, l + 0.32);
         }
-        for (id, (x0, h, size)) in [
-            (-25., 19., 2.4),
-            (5., 22., 2.1),
-            (21., 30., 2.6),
-            (-9., 34., 2.9),
-            (-21., 50., 2.25),
-            (10., 51., 2.3),
-            (-4., 64., 1.9),
-            (15., 73., 2.35),
-            (-11., 84., 2.4),
-            (4., 92., 2.0),
-            (-2., 108., 1.8),
+        let time = tick as f32 / HZ;
+        for (k, (x, y)) in [
+            (133., 291.),
+            (214., 129.),
+            (176., 101.),
+            (247., 241.),
+            (92., 288.),
+            (271., 312.),
+            (193., 17.),
         ]
         .into_iter()
         .enumerate()
         {
-            let (x, y) = anchor(h, x0 - 0.21 * tree.speed + 0.32 * (1.9 * t + h).sin());
-            stroke(
+            let u = (379. - y) * TREE_H / 374.;
+            glow(
                 cv,
-                (x, y - z * size),
-                (x + 0.22 * tree.speed * z, y - z * (size + 2.5)),
-                0.26 * z,
-                0.20 * z,
-                0xA98C59,
-                0.8,
-            );
-            ornament(
-                cv,
-                x,
-                y,
-                size * z,
-                [
-                    (0x530F15, 0xB7272E),
-                    (0x744717, 0xDEB673),
-                    (0x691F15, 0xDD4230),
-                ][id % 3],
+                t.axis(u) + (x - 192.) * z * TREE_H / 374.,
+                t.y - u * z,
+                6. * z,
+                0xffbf48,
+                0.14 + 0.09 * (time * 1.9 + k as f32 * 2.3).sin(),
             );
         }
-        star(
-            cv,
-            tree.axis(131.0) + 1.8 * z,
-            base - 131.0 * z,
-            tree.bend * 0.008,
-            t,
-        );
+        for (i, &amount) in t.load.iter().enumerate() {
+            if amount < 0.02 {
+                continue;
+            }
+            let (offset, _, side, len) = branch(i);
+            let count = (len * z * 1.4).ceil() as i32;
+            for j in 0..count {
+                let q = (j as f32 + 0.5) / count as f32;
+                let Some(u) = branch_height(i, q) else {
+                    continue;
+                };
+                let x = t.axis(u) + (offset + side * q * len) * z;
+                let y = t.y - u * z;
+                let shape = (q * std::f32::consts::PI).sin().sqrt()
+                    * (0.81 + 0.19 * (q * 16. + i as f32).sin());
+                let r = (0.27 + 1.68 * amount) * z * shape;
+                let a = (amount * 1.6).min(0.84);
+                cv.disc(x, y, r, 0xa0b1bd, a * 0.7);
+                cv.disc(x, y - 0.48 * r, r * 0.82, 0xf4f8fa, a);
+            }
+        }
     }
 }
 // Flecks are locked to local snow coordinates, so they rotate with the ball.

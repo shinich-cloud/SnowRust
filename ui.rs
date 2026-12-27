@@ -47,7 +47,7 @@ const ORANGE: u32 = 0xF76414;
 const WHITE: u32 = 0xF2F4F7;
 const GREY: u32 = 0xC1CAD4;
 const W: f32 = 446.0;
-const HG: f32 = 688.0;
+const HG: f32 = 636.0;
 
 pub struct Settings {
     pub amount: f32,
@@ -57,7 +57,7 @@ pub struct Settings {
     pub clear: bool,
     pub quit: bool,
     pub tree: bool,
-    pub tree_x: f32,
+
     pub scale: f32,
     pub behind: bool,
 }
@@ -74,7 +74,7 @@ pub struct Panel {
     grab: u8,
     off: (i32, i32),
     last: u64,
-    extra: (u32, u32, bool),
+    extra: (u32, bool),
 }
 
 unsafe fn surface(w: i32, h: i32) -> (H, Canvas) {
@@ -197,7 +197,7 @@ impl Panel {
             grab: 0,
             off: (0, 0),
             last: 0,
-            extra: (0, 0, false),
+            extra: (0, false),
         }
     }
 
@@ -299,7 +299,6 @@ impl Panel {
             (96.0, "Snowfall", set.amount),
             (148.0, "Wind", set.wind),
             (280.0, "Tree height", (set.scale - 0.65) / 1.55),
-            (332.0, "Horizontal position", set.tree_x),
         ] {
             self.label(24.0, y, eng, 17.0, false, WHITE);
             let val = if y == 280.0 {
@@ -315,7 +314,7 @@ impl Panel {
         for (y, eng, on) in [
             (207.0, "Snow on windows", set.on_windows),
             (243.0, "Show tree", set.tree),
-            (388.0, "Keep tree behind windows", set.behind),
+            (336.0, "Keep tree behind windows", set.behind),
         ] {
             self.label(24.0, y, eng, 17.0, false, WHITE);
             self.rect(
@@ -335,10 +334,10 @@ impl Panel {
                 WHITE,
             );
         }
-        let hot = |x| inside(hover.0, hover.1, x, 429.0, 193.0, 42.0);
+        let hot = |x| inside(hover.0, hover.1, x, 377.0, 193.0, 42.0);
         self.rect(
             24.0,
-            429.0,
+            377.0,
             193.0,
             42.0,
             9.0,
@@ -346,7 +345,7 @@ impl Panel {
         );
         self.label(
             65.0,
-            439.0,
+            387.0,
             if set.paused { "Resume" } else { "Pause" },
             17.0,
             true,
@@ -354,14 +353,14 @@ impl Panel {
         );
         self.rect(
             229.0,
-            429.0,
+            377.0,
             193.0,
             42.0,
             9.0,
             if hot(229.0) { 0x414953 } else { 0x282D32 },
         );
-        self.label(245.0, 439.0, "Clear snowmen", 16.0, true, WHITE);
-        self.label(24.0, 488.0, "Build a snowman", 19.0, true, 0xFF995F);
+        self.label(245.0, 387.0, "Clear snowmen", 16.0, true, WHITE);
+        self.label(24.0, 436.0, "Build a snowman", 19.0, true, 0xFF995F);
         for (i, eng) in [
             "Sweep along a snowy edge to roll one ball.",
             "Move off the edge before starting the next.",
@@ -375,7 +374,7 @@ impl Panel {
         {
             self.label(
                 24.0,
-                520.0 + i as f32 * 24.0,
+                468.0 + i as f32 * 24.0,
                 eng,
                 16.0,
                 false,
@@ -445,13 +444,11 @@ impl Panel {
                 set.tree = !set.tree;
             } else if inside(x, y, 16.0, 302.0, W - 32.0, 26.0) {
                 self.grab = 4;
-            } else if inside(x, y, 16.0, 354.0, W - 32.0, 26.0) {
-                self.grab = 5;
-            } else if (383.0..416.0).contains(&y) {
+            } else if (331.0..364.0).contains(&y) {
                 set.behind = !set.behind;
-            } else if inside(x, y, 24.0, 429.0, 193.0, 42.0) {
+            } else if inside(x, y, 24.0, 377.0, 193.0, 42.0) {
                 set.paused = !set.paused;
-            } else if inside(x, y, 229.0, 429.0, 193.0, 42.0) {
+            } else if inside(x, y, 229.0, 377.0, 193.0, 42.0) {
                 set.clear = true;
             } else if y < 90.0 {
                 self.grab = 1;
@@ -472,11 +469,11 @@ impl Panel {
             2 => set.amount = slide(x),
             3 => set.wind = slide(x),
             4 => set.scale = 0.65 + 1.55 * slide(x),
-            5 => set.tree_x = slide(x),
+
             _ => {}
         }
 
-        let hover = if over && y > 429.0 && y < 471.0 {
+        let hover = if over && y > 377.0 && y < 419.0 {
             if x < 222.0 {
                 1
             } else {
@@ -494,11 +491,7 @@ impl Panel {
             + hover * 11_000_000
             + (self.pos.x + 9999) as u64 * 100_000_000
             + (self.pos.y + 9999) as u64 * 10_000_000_000_000;
-        let ext = (
-            (set.tree_x * 1000.0) as u32,
-            (set.scale * 1000.0) as u32,
-            set.behind,
-        );
+        let ext = ((set.scale * 1000.0) as u32, set.behind);
         if state != self.last || ext != self.extra {
             self.extra = ext;
             self.last = state;
