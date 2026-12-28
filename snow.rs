@@ -17,7 +17,7 @@ mod ui;
 use physics::*;
 type H = *mut c_void;
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Rect {
     l: i32,
     t: i32,
@@ -78,6 +78,7 @@ extern "system" {
         i: H,
         l: H,
     ) -> H;
+    fn RegisterHotKey(hwnd: H, id: i32, modifiers: u32, key: u32) -> i32;
     fn SetWindowRgn(hwnd: H, rgn: H, redraw: i32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: H, key: u32, a: u8, flags: u32) -> i32;
     fn ShowWindow(h: H, c: i32) -> i32;
@@ -122,6 +123,8 @@ extern "system" {
 }
 #[link(name = "gdi32")]
 extern "system" {
+    fn DeleteDC(dc: H) -> i32;
+    fn GetCurrentObject(dc: H, kind: u32) -> H;
     fn CreateRectRgn(l: i32, t: i32, r: i32, b: i32) -> H;
     fn CreateEllipticRgn(l: i32, t: i32, r: i32, b: i32) -> H;
     fn CombineRgn(dst: H, a: H, b: H, mode: i32) -> i32;
@@ -158,7 +161,7 @@ extern "system" {
     fn LoadLibraryExW(name: *const u16, file: H, flags: u32) -> H;
     fn GetProcAddress(module: H, name: *const u8) -> H;
     fn GetCurrentProcess() -> H;
-    fn CloseHandle(h: H) -> i32;
+
     fn SetPriorityClass(p: H, c: u32) -> i32;
     fn CreateMutexW(a: H, own: i32, name: *const u16) -> H;
     fn GetLastError() -> u32;
@@ -201,6 +204,19 @@ impl Canvas {
             }
         }
     }
+    // Unmarked pixels are already transparent. Avoid clearing the entire panel.
+    fn mask(&mut self, clip: Rect) {
+        for r in &self.dirty {
+            let (left, right) = (r.l.max(clip.l), r.r.min(clip.r));
+            if left >= right {
+                continue;
+            }
+            for y in r.t.max(clip.t)..r.b.min(clip.b) {
+                let row = (y * self.w) as usize;
+                self.px[row + left as usize..row + right as usize].fill(0);
+            }
+        }
+    }
     fn mark(&mut self, l: f32, t: f32, r: f32, b: f32) {
         let q = Rect {
             l: (l as i32 - 2).clamp(0, self.w),
@@ -236,6 +252,7 @@ impl Canvas {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)] // Endpoints, radii and color
     fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, t0: f32, t1: f32, rgb: u32) {
         let n = ((x1 - x0).abs().max((y1 - y0).abs()) as i32).max(1);
         for i in 0..=n {
@@ -342,12 +359,10 @@ unsafe fn scan(own: H, sw: f32, floor: f32) -> Vec<Surface> {
         }
         let mut cloaked = 0u32;
         DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut c_void, 4);
+        let class = class_of(h);
         if cloaked != 0
-            || matches!(
-                class_of(h).as_str(),
-                "Progman" | "WorkerW" | "Shell_TrayWnd"
-            )
-            || is_popup_class(&class_of(h))
+            || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
+            || is_popup_class(&class)
         {
             continue;
         }
@@ -641,7 +656,7 @@ fn collapses(level: u8, r: f32, under: f32) -> bool {
 
 fn burst(puffs: &mut Vec<Puff>, rng: &mut Rng, x: f32, y: f32, r: f32, vx: f32) {
     for i in 0..(r * 1.9) as usize + 8 {
-        let a = rng.f() * 6.2832;
+        let a = rng.f() * std::f32::consts::TAU;
         let chunky = i < 13 && r >= 6.;
         let v = if chunky {
             0.22 + rng.f() * 1.8
@@ -778,6 +793,7 @@ impl Rub {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // One physics step over independent scene buffers
 fn step_balls(
     balls: &mut Vec<Ball>,
     held: &[(u32, f32, f32)],
@@ -931,8 +947,8 @@ fn step_balls(
                 powder = depth(s, heap, b.x);
             }
         }
-        for k in 0..n {
-            let o = balls[k];
+        for (k, other) in balls.iter_mut().take(n).enumerate() {
+            let o = *other;
             if broken.contains(&o.id) {
                 continue;
             }
@@ -993,11 +1009,11 @@ fn step_balls(
                     let push = (sum * 0.95 - d) * ox.signum();
                     let share = o.r * o.r / (o.r * o.r + b.r * b.r);
                     b.x += push * share;
-                    balls[k].x -= push * (1.0 - share);
+                    other.x -= push * (1.0 - share);
                     if (b.vx - o.vx) * ox < 0.0 {
                         let impulse = (b.vx - o.vx) * 1.16;
                         b.vx -= impulse * share;
-                        balls[k].vx += impulse * (1.0 - share);
+                        other.vx += impulse * (1.0 - share);
                     }
                 }
             }
@@ -1202,6 +1218,7 @@ struct Targets {
     hwnd: H,
     shown: bool,
     last: Vec<(i32, i32, i32)>,
+    next: Vec<(i32, i32, i32)>,
 }
 impl Targets {
     unsafe fn new(w: i32, h: i32) -> Self {
@@ -1226,6 +1243,7 @@ impl Targets {
             hwnd,
             shown: false,
             last: Vec::new(),
+            next: Vec::new(),
         }
     }
     unsafe fn hide(&mut self) {
@@ -1234,28 +1252,25 @@ impl Targets {
             self.shown = false;
         }
     }
-    unsafe fn update(&mut self, balls: &[Ball], pr: &Rect, menus: &[Rect]) {
+    unsafe fn update(&mut self, balls: &[Ball], masks: &[Rect]) {
         if self.hwnd.is_null() || balls.is_empty() {
             self.hide();
             return;
         }
-        let circles: Vec<_> = balls
-            .iter()
-            .map(|b| {
-                let p = transform(b);
-                (
-                    p.x.round() as i32,
-                    p.y.round() as i32,
-                    (p.r + 3.0).round() as i32,
-                )
-            })
-            .collect();
-        let mut key = circles.clone();
-        for r in menus.iter().chain(std::iter::once(pr)) {
-            key.push((r.l, r.t, -1));
-            key.push((r.r, r.b, -1));
+        self.next.clear();
+        self.next.extend(balls.iter().map(|b| {
+            let p = transform(b);
+            (
+                p.x.round() as i32,
+                p.y.round() as i32,
+                (p.r + 3.0).round() as i32,
+            )
+        }));
+        for r in masks {
+            self.next.push((r.l, r.t, -1));
+            self.next.push((r.r, r.b, -1));
         }
-        if self.shown && self.last == key {
+        if self.shown && self.last == self.next {
             return;
         }
         let region = CreateRectRgn(0, 0, 0, 0);
@@ -1263,14 +1278,14 @@ impl Targets {
             self.hide();
             return;
         }
-        for (x, y, r) in circles {
+        for &(x, y, r) in &self.next[..balls.len()] {
             let e = CreateEllipticRgn(x - r, y - r, x + r + 1, y + r + 1);
             if !e.is_null() {
                 CombineRgn(region, region, e, 2);
                 DeleteObject(e);
             }
         }
-        for r in menus.iter().chain(std::iter::once(pr)) {
+        for r in masks {
             let cut = CreateRectRgn(r.l, r.t, r.r, r.b);
             if !cut.is_null() {
                 CombineRgn(region, region, cut, 4);
@@ -1282,20 +1297,73 @@ impl Targets {
             self.hide();
             return;
         }
-        self.last = key;
+        std::mem::swap(&mut self.last, &mut self.next);
         if !self.shown {
             ShowWindow(self.hwnd, 8);
             self.shown = true;
         }
     }
 }
+// EnumWindows returns front-to-back order. Subtract only windows above the
+// panel, so partially visible controls remain free of snow and hit targets.
+fn panel_regions(panel: Rect, above: &[Rect], out: &mut Vec<Rect>) {
+    out.clear();
+    if panel.l >= panel.r || panel.t >= panel.b {
+        return;
+    }
+    out.push(panel);
+    for cover in above {
+        for i in (0..out.len()).rev() {
+            let p = out[i];
+            let (l, r, t, b) = (
+                p.l.max(cover.l),
+                p.r.min(cover.r),
+                p.t.max(cover.t),
+                p.b.min(cover.b),
+            );
+            if l >= r || t >= b {
+                continue;
+            }
+            out.swap_remove(i);
+            if p.t < t {
+                out.push(Rect { b: t, ..p });
+            }
+            if p.b > b {
+                out.push(Rect { t: b, ..p });
+            }
+            if p.l < l {
+                out.push(Rect { r: l, t, b, ..p });
+            }
+            if p.r > r {
+                out.push(Rect { l: r, t, b, ..p });
+            }
+        }
+    }
+}
+
+fn resize_ground(ground: &mut Vec<f32>, width: f32) {
+    let n = (width / STEP) as usize + 1;
+    if ground.len() < 2 || n < 2 {
+        ground.resize(n, 0.);
+    } else if n != ground.len() {
+        let ratio = (ground.len() - 1) as f32 / (n - 1) as f32;
+        *ground = (0..n)
+            .map(|i| {
+                let p = i as f32 * ratio;
+                let j = (p as usize).min(ground.len() - 2);
+                ground[j] + (ground[j + 1] - ground[j]) * (p - j as f32).clamp(0., 1.)
+            })
+            .collect();
+    }
+}
+
 fn freeze(paused: bool, fullscreen: bool) -> (bool, bool) {
     (paused || fullscreen, fullscreen)
 }
 fn main() {
     unsafe {
         let name = wide("ClaudeSnowRust"); // Preserve the single-instance lock used in v6.
-        let mutex = CreateMutexW(null_mut(), 1, name.as_ptr());
+        let _mutex = CreateMutexW(null_mut(), 1, name.as_ptr());
         if GetLastError() == 183 {
             let t = wide("Snow Rust");
             let old = ui::FindWindowW(wide("Static").as_ptr(), t.as_ptr());
@@ -1308,7 +1376,7 @@ fn main() {
         SetProcessDPIAware();
         timeBeginPeriod(1);
         SetPriorityClass(GetCurrentProcess(), 0x4000);
-        let (w, h) = (GetSystemMetrics(0), GetSystemMetrics(1));
+        let (mut w, mut h) = (GetSystemMetrics(0), GetSystemMetrics(1));
         let mut work = Rect::default();
         SystemParametersInfoW(0x30, 0, &mut work as *mut _ as *mut c_void, 0);
         let floor = work.b as f32;
@@ -1331,36 +1399,10 @@ fn main() {
         if win.is_null() {
             return;
         }
-        let dc = CreateCompatibleDC(null_mut());
-        let bmi = Bmi {
-            size: 40,
-            w,
-            h: -h,
-            planes: 1,
-            bits: 32,
-            comp: 0,
-            img: 0,
-            x: 0,
-            y: 0,
-            used: 0,
-            imp: 0,
-            colors: 0,
-        };
-        let mut bits: *mut u32 = null_mut();
-        let bmp = CreateDIBSection(dc, &bmi, 0, &mut bits, null_mut(), 0);
-        if bmp.is_null() {
-            return;
-        }
-        SelectObject(dc, bmp);
-        let mut cv = Canvas {
-            px: std::slice::from_raw_parts_mut(bits, (w * h) as usize),
-            w,
-            h,
-            dirty: Vec::new(),
-        };
+        let (mut dc, mut cv) = ui::surface(w, h);
         ShowWindow(win, 8);
 
-        let (sw, sh) = (w as f32, h as f32);
+        let (mut sw, mut sh) = (w as f32, h as f32);
         let mut rng = Rng(std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.subsec_nanos() | 1));
@@ -1401,8 +1443,15 @@ fn main() {
         let mut next_scan = Instant::now();
         let mut follow_until = Instant::now();
         let mut scan_settings = (true, true);
+        // MOD_NOREPEAT | MOD_CONTROL | MOD_ALT. Keep polling as a fallback for conflicts.
+        let pause_registered = RegisterHotKey(win, 1, 0x4003, 0x53) != 0;
+        let quit_registered = RegisterHotKey(win, 2, 0x4003, 0x51) != 0;
         let mut was_key = false;
         let mut menus: Vec<Rect> = Vec::new();
+        let mut above_panel = Vec::new();
+        let mut masks = Vec::new();
+        let mut last_panel = Rect::default();
+        let mut last_amount = 0.4;
         let mut press_at = None;
         let mut release_at = None;
         let mut msg: Msg = std::mem::zeroed();
@@ -1423,6 +1472,17 @@ fn main() {
         loop {
             let start = Instant::now();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, 1) != 0 {
+                if msg.h == win && msg.m == 0x0312 {
+                    match msg.w {
+                        1 if pause_registered => set.paused = !set.paused,
+                        2 if quit_registered => return,
+                        _ => {}
+                    }
+                    continue;
+                }
+                if msg.h == panel.win && matches!(msg.m, 0x201..=0x203) {
+                    panel.button(&mut set, &msg.pt, msg.m != 0x202);
+                }
                 if msg.h == win || msg.h == targets.hwnd {
                     let point = (msg.pt.x as f32, msg.pt.y as f32);
                     match msg.m {
@@ -1437,7 +1497,7 @@ fn main() {
                 DispatchMessageW(&msg);
             }
             let down = |k: i32| GetAsyncKeyState(k) < 0;
-            if down(0x11) && down(0x12) && down(0x51) {
+            if !quit_registered && down(0x11) && down(0x12) && down(0x51) {
                 return;
             }
             if !panel.update(&mut set) || set.quit {
@@ -1473,7 +1533,7 @@ fn main() {
                 full_since = Some(Instant::now());
             }
 
-            let key = down(0x11) && down(0x12) && down(0x53);
+            let key = !pause_registered && down(0x11) && down(0x12) && down(0x53);
             if key && !was_key {
                 set.paused = !set.paused;
             }
@@ -1492,6 +1552,41 @@ fn main() {
                 }
                 ShowWindow(win, if hide { 0 } else { 8 });
             }
+
+            let display = (GetSystemMetrics(0), GetSystemMetrics(1));
+            let resized =
+                display != (w, h) && display.0 > 0 && display.1 > 0 && full_since.is_none();
+            if resized {
+                let ratio = display.0 as f32 / sw;
+                (w, h) = display;
+                (sw, sh) = (w as f32, h as f32);
+                ui::replace_surface(&mut dc, &mut cv, w, h);
+                panel.resize(w, h);
+                panel.update(&mut set);
+                targets.hide();
+                SetWindowPos(targets.hwnd, 0, 0, 0, w, h, 0x16);
+                resize_ground(heaps.entry(0).or_default(), sw);
+                tree.x *= ratio;
+                for b in &mut balls {
+                    if b.on == 0 || b.on == AIR {
+                        b.x *= ratio;
+                    }
+                }
+                for mound in &mut mounds {
+                    if mound.on == 0 {
+                        mound.x *= ratio;
+                    }
+                }
+                for f in &mut weather.flakes {
+                    f.x *= ratio;
+                }
+                next_scan = start;
+            }
+            let mut pr = Rect::default();
+            if IsIconic(panel.win) == 0 {
+                GetWindowRect(panel.win, &mut pr);
+            }
+            let panel_changed = pr != last_panel;
             if frozen {
                 targets.hide();
                 // Keep the last layered frame intact during a manual pause.
@@ -1516,36 +1611,34 @@ fn main() {
                 sweep = Sweep::default();
                 rub.reset();
                 tree.grab = None;
-                panel.wait(
-                    &mut set,
-                    start,
-                    if hidden {
-                        180
-                    } else if fg == panel.win {
-                        30
-                    } else {
-                        55
-                    },
-                );
-                continue;
+                // Recompose only when the window mask changes. Physics stays frozen.
+                if hidden || (!panel_changed && !resized && fg == last_fg) {
+                    panel.wait(
+                        &mut set,
+                        start,
+                        if hidden {
+                            180
+                        } else if fg == panel.win {
+                            30
+                        } else {
+                            55
+                        },
+                    );
+                    continue;
+                }
             }
-            if frame % 6 == 0 {
+            if frame % 6 == 0 || resized {
                 menus = popups(win, w, h);
             }
-            if frame % 15 == 0 {
+            if frame % 15 == 0 || resized {
                 if menus.is_empty() {
                     SetWindowPos(win, -1, 0, 0, 0, 0, 0x13);
                 }
-                if (GetSystemMetrics(0), GetSystemMetrics(1)) != (w, h) && full_since.is_none() {
-                    CloseHandle(mutex);
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
-                    }
-                    return;
-                }
-
                 let mut wa = Rect::default();
                 if SystemParametersInfoW(0x30, 0, &mut wa as *mut _ as *mut c_void, 0) != 0 {
+                    if resized {
+                        tree.y += wa.b as f32 - floor;
+                    }
                     floor = wa.b as f32;
                 }
             }
@@ -1553,28 +1646,50 @@ fn main() {
             let mut moving = false;
             // Re-enumerate for window drags, focus changes and desktop changes.
             // A snowball drag only needs current cursor coordinates.
-            let refresh = start >= next_scan
+            let refresh = panel_changed
+                || start >= next_scan
                 || fg != last_fg
                 || surf.iter().any(|s| s.key != 0 && IsIconic(s.key as H) != 0)
                 || start < follow_until
-                || (down(1) && held.is_empty() && rolling.is_none() && tree.grab.is_none())
+                || (!panel.dragging()
+                    && down(1)
+                    && held.is_empty()
+                    && rolling.is_none()
+                    && tree.grab.is_none())
                 || scan_settings != (set.on_windows, set.behind);
             if refresh {
                 last_fg = fg;
-                scan_settings = (set.on_windows, set.behind);
+                if !frozen {
+                    scan_settings = (set.on_windows, set.behind);
+                }
+                let (on_windows, behind) = scan_settings;
                 next_scan = start + Duration::from_millis(125);
                 let mut new = scan(win, sw, floor);
                 covers.clear();
-                if set.behind {
-                    covers.extend(new.iter().filter(|s| s.key != 0).map(|s| Rect {
+                above_panel.clear();
+                let mut above = fg != panel.win && pr != Rect::default();
+                for s in &new {
+                    if s.key == panel.win as usize {
+                        above = false;
+                        continue;
+                    }
+                    if s.key == 0 {
+                        continue;
+                    }
+                    let r = Rect {
                         l: s.l as i32,
                         r: s.r as i32,
                         t: s.y as i32,
                         b: s.bottom as i32,
-                    }));
+                    };
+                    if above && r.l < pr.r && r.r > pr.l && r.t < pr.b && r.b > pr.t {
+                        above_panel.push(r);
+                    }
+                    if behind {
+                        covers.push(r);
+                    }
                 }
-
-                if !set.on_windows {
+                if !on_windows {
                     new.retain(|s| s.key == 0);
                 }
                 for z in &new {
@@ -1592,15 +1707,7 @@ fn main() {
                     if old.key == 0 || new.iter().any(|s| s.key == old.key) {
                         continue;
                     }
-                    remove_sill(
-                        &surf,
-                        i,
-                        &mut heaps,
-                        &mut slips,
-                        &mut rng,
-                        sw,
-                        set.on_windows,
-                    );
+                    remove_sill(&surf, i, &mut heaps, &mut slips, &mut rng, sw, on_windows);
                     mounds.retain(|m| m.on != old.key);
                 }
                 surf = new;
@@ -1611,23 +1718,24 @@ fn main() {
                     heap.resize(len_of(s), 0.0);
                 }
             }
-            let mut pr = Rect::default();
-            let panel_visible = panel.is_exposed() && GetWindowRect(panel.win, &mut pr) != 0;
-            if set.tree != was_tree {
-                tree = Tree {
-                    x: tree.x,
-                    y: -4.,
-                    vy: 2.,
-                    bend: -4.,
-                    ..Tree::default()
-                };
+            panel_regions(pr, &above_panel, &mut masks);
+            if !frozen {
+                if set.tree != was_tree {
+                    tree = Tree {
+                        x: tree.x,
+                        y: -4.,
+                        vy: 2.,
+                        bend: -4.,
+                        ..Tree::default()
+                    };
+                }
+                was_tree = set.tree;
+                tree.scale = set.scale;
+                last_amount = set.amount;
             }
-            was_tree = set.tree;
-            tree.scale = set.scale;
             tree.covers.clone_from(&covers);
-            if panel_visible {
-                tree.covers.push(pr);
-            }
+            tree.covers.extend_from_slice(&masks);
+            masks.extend_from_slice(&menus);
             let mut m = Pt { x: 0, y: 0 };
             GetCursorPos(&mut m);
             let mouse = (m.x as f32, m.y as f32);
@@ -1644,14 +1752,14 @@ fn main() {
             {
                 active_until = start + Duration::from_millis(200);
             }
-            if !pointer_ready {
+            if !pointer_ready && !frozen {
                 (cur_x, cur_y) = mouse;
                 pointer_ready = true;
                 was_l = l;
                 was_r = r;
             }
-            let steps = clock.steps(elapsed);
-            if steps == 0 {
+            let steps = if frozen { 0 } else { clock.steps(elapsed) };
+            if steps == 0 && !frozen {
                 thread::sleep(Duration::from_millis(1));
                 continue;
             }
@@ -1734,10 +1842,7 @@ fn main() {
                 puffs.retain(|p| p.life > 0 && p.y < floor);
 
                 let press = l && !was_l;
-                let blocked = in_rect(&pr, mx, my)
-                    || menus
-                        .iter()
-                        .any(|q| m.x >= q.l && m.x < q.r && m.y >= q.t && m.y < q.b);
+                let blocked = masks.iter().any(|q| in_rect(q, mx, my));
                 let over = if blocked {
                     None
                 } else {
@@ -1765,7 +1870,7 @@ fn main() {
                 };
                 let contact =
                     snow.filter(|&(i, h)| my >= surf[i].y - h - 4.0 && my <= surf[i].y + 1.0);
-                if r && !was_r && !l {
+                if r && !was_r && !l && !blocked {
                     if let Some(i) = over {
                         if balls[i].level > 0 && !balls[i].top {
                             balls[i].style = match balls[i].style {
@@ -2009,14 +2114,15 @@ fn main() {
 
                 puffs.truncate(600);
             }
+            last_panel = pr;
             cv.clear();
 
-            if set.tree {
+            if was_tree {
                 fir.draw(&mut cv, &tree, tick);
                 mask_tree(&mut cv, &tree);
             }
             for f in &weather.flakes {
-                art::flake(&mut cv, f, set.amount);
+                art::flake(&mut cv, f, last_amount);
             }
             for (i, s) in surf.iter().enumerate() {
                 let Some(heap) = heaps.get(&s.key) else {
@@ -2110,13 +2216,12 @@ fn main() {
                 );
             }
 
-            for r in menus.iter().chain(std::iter::once(&pr)) {
-                for y in r.t.max(0)..r.b.min(h) {
-                    let (a, z) = (r.l.clamp(0, w), r.r.clamp(0, w));
-                    cv.px[(y * w + a) as usize..(y * w + z) as usize].fill(0);
-                }
+            for &r in &masks {
+                cv.mask(r);
             }
-            targets.update(&balls, &pr, &menus);
+            if !frozen {
+                targets.update(&balls, &masks);
+            }
             let size = Pt { x: w, y: h };
             let zero = Pt { x: 0, y: 0 };
             let blend = Blend {
@@ -2127,7 +2232,7 @@ fn main() {
             };
             UpdateLayeredWindow(win, null_mut(), &zero, &size, dc, &zero, 0, &blend, 2);
             // Reduce full-screen copies when only the slow snowfall is moving.
-            let busy = panel.dragging()
+            let busy = panel.moving()
                 || rolling.is_some()
                 || start < active_until
                 || balls.iter().any(|b| b.join > 0 && b.join < 42)
@@ -2152,6 +2257,124 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partially_covered_panel_keeps_every_exposed_pixel() {
+        let p = Rect {
+            l: 2,
+            t: 2,
+            r: 20,
+            b: 18,
+        };
+        let covers = [
+            Rect {
+                l: 5,
+                t: 6,
+                r: 16,
+                b: 12,
+            },
+            Rect {
+                l: 11,
+                t: 0,
+                r: 24,
+                b: 10,
+            },
+        ];
+        let mut out = Vec::new();
+        panel_regions(p, &covers, &mut out);
+        for y in 0..20 {
+            for x in 0..24 {
+                let inside = |r: &Rect| in_rect(r, x as f32, y as f32);
+                let expected = inside(&p) && !covers.iter().any(inside);
+                assert_eq!(
+                    out.iter().filter(|r| inside(r)).count(),
+                    usize::from(expected)
+                );
+            }
+        }
+        panel_regions(p, &[p], &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn resizing_keeps_ground_profile() {
+        let mut bank = vec![2., 10., 6.];
+        resize_ground(&mut bank, 16.);
+        assert_eq!(bank, [2., 6., 10., 8., 6.]);
+        resize_ground(&mut bank, 8.);
+        assert_eq!(bank, [2., 10., 6.]);
+    }
+
+    #[test]
+    fn moving_panel_restores_previous_snow_mask() {
+        let (_, mut cv) = unsafe { ui::surface(96, 64) };
+        let draw = |cv: &mut Canvas| {
+            cv.disc(15., 24., 9., 0xffffff, 1.);
+            cv.disc(80., 24., 9., 0xffffff, 1.);
+        };
+        draw(&mut cv);
+        let original = cv.px.to_vec();
+        for x in [0, 48] {
+            cv.clear();
+            draw(&mut cv);
+            cv.mask(Rect {
+                l: x,
+                t: -7,
+                r: x + 48,
+                b: 98,
+            });
+            for (i, &pixel) in cv.px.iter().enumerate() {
+                let hidden = (x..x + 48).contains(&(i as i32 % 96));
+                assert_eq!(pixel, if hidden { 0 } else { original[i] });
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "compare panel masking cost in release mode"]
+    fn mask_benchmark() {
+        let (_, mut cv) = unsafe { ui::surface(1920, 1080) };
+        let panel = Rect {
+            l: 736,
+            t: 204,
+            r: 1184,
+            b: 876,
+        };
+        for i in 0..300 {
+            cv.disc(
+                (i * 577 % 1920) as f32,
+                (i * 311 % 1080) as f32,
+                2.,
+                0xffffff,
+                1.,
+            );
+        }
+        cv.mark(0., 998., 1920., 1032.);
+        cv.mark(1630., 821., 1890., 1032.);
+        let before = cv.px.to_vec();
+        let mut expected = Vec::new();
+        for full in [true, false] {
+            cv.px.copy_from_slice(&before);
+            let now = Instant::now();
+            for _ in 0..1000 {
+                if full {
+                    for y in panel.t..panel.b {
+                        let row = y * cv.w;
+                        cv.px[(row + panel.l) as usize..(row + panel.r) as usize].fill(0);
+                    }
+                } else {
+                    cv.mask(panel);
+                }
+                std::hint::black_box(&cv.px);
+            }
+            println!("full={full}, 1000 masks: {:?}", now.elapsed());
+            if full {
+                expected = cv.px.to_vec();
+            } else {
+                assert!(expected == cv.px);
+            }
+        }
+    }
+
     fn sf(key: usize, l: f32, r: f32, y: f32, bottom: f32) -> Surface {
         Surface {
             key,

@@ -1,9 +1,9 @@
 <div align="center">
   <img src="snowrust-cover-12-0-2.png" width="100%" alt="SnowRust for Windows 11 x64 — interactive snow for your desktop">
-  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.2">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
+  <p><strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong> &nbsp; &middot; &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.3">Release notes</a> &nbsp; &middot; &nbsp; <a href="#controls">Controls</a> &nbsp; &middot; &nbsp; <a href="#build">Build from source</a></p>
 </div>
 
-## SnowRust 12.0.2
+## SnowRust 12.0.3
 
 Snow gathers on window ledges and pine branches as you work. Minimize a window to watch its snow slide off, shake the tree to scatter flakes, or roll a snowball with your pointer.
 
@@ -54,13 +54,14 @@ The badge beside **SnowRust** shows whether the scene is running or paused. Each
 | Drag the body or the tree | Pick it up and move it |
 | Drag the head or use Shift + drag | Detach one ball |
 | Right-click the head | Cycle outfits |
+| Right-click a loose ball or a body segment | Break that ball into snow |
 | Throw a ball hard | Shatter it on impact |
 | Ctrl + Alt + S | Freeze the visible scene or resume |
 | Ctrl + Alt + Q | Quit |
 
 ## Performance
 
-Dragging a slider updates its row independently of the snowfall frame rate, even while the scene is paused.
+Dragging a slider updates its row independently of the snowfall frame rate, even while the scene is paused. Moving a slider alone no longer increases the overlay frame rate. SnowRust keeps the current scene and settings when the primary display changes resolution.
 
 The simulation runs at 120 Hz. The overlay targets 24 FPS during quiet snowfall, 60 FPS for motion and up to 120 FPS while you drag or roll. A detected full-screen app hides the overlay and suspends the simulation after about a quarter of a second. Restoring the desktop resumes the scene. Windowed games may keep the overlay active.
 

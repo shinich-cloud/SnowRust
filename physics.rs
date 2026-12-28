@@ -237,7 +237,7 @@ pub(super) fn depth(s: &Surface, h: &[f32], x: f32) -> f32 {
     .min(if s.key == 0 {
         MAXH
     } else {
-        s.y.max(0.).min(MAXH)
+        s.y.clamp(0., MAXH)
     })
 }
 

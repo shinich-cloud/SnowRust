@@ -72,6 +72,8 @@ struct LabelMask {
     height: i32,
     pixels: Vec<(i32, i32, u8)>,
 }
+type PanelState = ([u32; 3], [bool; 4], Hit, i32, i32, u8);
+
 pub struct Panel {
     labels: HashMap<(u32, u32), LabelMask>,
     pub win: H,
@@ -84,10 +86,18 @@ pub struct Panel {
     was: bool,
     grab: u8,
     off: (i32, i32),
-    last: Option<([u32; 3], [bool; 4], Hit, i32, i32, u8)>,
+    last: Option<PanelState>,
 }
 
-unsafe fn surface(w: i32, h: i32) -> (H, Canvas) {
+pub(super) unsafe fn replace_surface(dc: &mut H, canvas: &mut Canvas, w: i32, h: i32) {
+    let old_dc = *dc;
+    let old_bitmap = GetCurrentObject(old_dc, 7); // OBJ_BITMAP
+    (*dc, *canvas) = surface(w, h);
+    DeleteDC(old_dc);
+    DeleteObject(old_bitmap);
+}
+
+pub(super) unsafe fn surface(w: i32, h: i32) -> (H, Canvas) {
     let dc = CreateCompatibleDC(null_mut());
     let bmi = Bmi {
         size: 40,
@@ -174,12 +184,39 @@ fn slide(x: f32) -> f32 {
 }
 
 impl Panel {
-    pub unsafe fn new(sw: i32, sh: i32) -> Panel {
+    unsafe fn scale(sw: i32, sh: i32) -> f32 {
         let screen = CreateCompatibleDC(null_mut());
-        let k = (GetDeviceCaps(screen, 88) as f32 / 96.0)
-            .max(1.0)
-            .min((sh as f32 - 60.0) / HG)
-            .min(sw as f32 / W);
+        let dpi = GetDeviceCaps(screen, 88);
+        DeleteDC(screen);
+        // Keep controls accessible on small screens, even with a large system DPI.
+        (dpi as f32 / 96.)
+            .max(1.)
+            .min((sh - 60).max(1) as f32 / HG)
+            .min(sw as f32 / W)
+    }
+
+    pub unsafe fn resize(&mut self, sw: i32, sh: i32) {
+        let k = Self::scale(sw, sh);
+        let (w, h) = ((W * k) as i32, (HG * k) as i32);
+        if self.k != k {
+            replace_surface(&mut self.dc, &mut self.cv, w, h);
+            replace_surface(
+                &mut self.tdc,
+                &mut self.text,
+                w * AA,
+                (48. * k).ceil() as i32 * AA,
+            );
+            self.k = k;
+            self.labels.clear();
+        }
+        self.pos.x = self.pos.x.clamp(0, (sw - w).max(0));
+        self.pos.y = self.pos.y.clamp(0, (sh - h).max(0));
+        self.grab = 0;
+        self.last = None;
+    }
+
+    pub unsafe fn new(sw: i32, sh: i32) -> Panel {
+        let k = Self::scale(sw, sh);
         let (w, h) = ((W * k) as i32, (HG * k) as i32);
         let (class, title) = (wide("STATIC"), wide("Snow Rust"));
         let pos = Pt {
@@ -271,6 +308,7 @@ impl Panel {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // Text layout and paint parameters
     unsafe fn label(
         &mut self,
         x: f32,
@@ -607,14 +645,13 @@ impl Panel {
         );
     }
 
-    pub unsafe fn is_exposed(&self) -> bool {
-        IsIconic(self.win) == 0
-            && (GetForegroundWindow() == self.win
-                || WindowFromPoint(Pt {
-                    x: self.pos.x + self.cv.w / 2,
-                    y: self.pos.y + self.cv.h / 2,
-                }) == self.win)
+    // Keep both edges of clicks that begin and end between animation frames.
+    pub unsafe fn button(&mut self, set: &mut Settings, point: &Pt, down: bool) {
+        if IsIconic(self.win) == 0 {
+            self.sample(set, point, true, down);
+        }
     }
+
     pub unsafe fn update(&mut self, set: &mut Settings) -> bool {
         if IsWindow(self.win) == 0 {
             return false;
@@ -622,12 +659,18 @@ impl Panel {
         if IsIconic(self.win) != 0 {
             self.last = None;
             self.grab = 0;
+            self.was = false;
             return true;
         }
         let mut m = Pt { x: 0, y: 0 };
         GetCursorPos(&mut m);
         let over = WindowFromPoint(Pt { x: m.x, y: m.y }) == self.win;
-        let down = GetAsyncKeyState(1) < 0;
+        let hover = self.sample(set, &m, over, GetAsyncKeyState(1) < 0);
+        self.draw(set, hover);
+        true
+    }
+
+    unsafe fn sample(&mut self, set: &mut Settings, m: &Pt, over: bool, down: bool) -> Hit {
         let (x, y) = (
             (m.x - self.pos.x) as f32 / self.k,
             (m.y - self.pos.y) as f32 / self.k,
@@ -670,13 +713,15 @@ impl Panel {
         if !down {
             self.grab = 0;
         }
-        let hover = match self.grab {
+        match self.grab {
             2..=4 => Hit::Track(self.grab as usize - 2),
             1 => Hit::Title,
             _ => hover,
-        };
-        self.draw(set, hover);
-        true
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.grab == 1
     }
     pub fn dragging(&self) -> bool {
         self.grab != 0
@@ -699,7 +744,7 @@ impl Panel {
             };
             // Return to the message pump on mouse presses, releases or keyboard input.
             if !wait.is_zero()
-                && MsgWaitForMultipleObjectsEx(0, null(), wait.as_millis().max(1) as u32, 0x0005, 0)
+                && MsgWaitForMultipleObjectsEx(0, null(), wait.as_millis().max(1) as u32, 0x008D, 0)
                     != 258
             {
                 return;
@@ -734,7 +779,7 @@ fn interactive_targets_do_not_take_focus() {
             id: 1,
             ..Default::default()
         };
-        targets.update(&[ball], &Rect::default(), &[]);
+        targets.update(&[ball], &[]);
         assert!(targets.shown);
         assert_ne!(GetWindowLongW(targets.hwnd, -20) & 0x08000000, 0);
         assert_eq!(old, GetForegroundWindow());
@@ -742,13 +787,12 @@ fn interactive_targets_do_not_take_focus() {
         assert_ne!(WindowFromPoint(Pt { x: 170, y: 161 }), targets.hwnd);
         targets.update(
             &[ball],
-            &Rect {
+            &[Rect {
                 l: 110,
                 t: 105,
                 r: 180,
                 b: 200,
-            },
-            &[],
+            }],
         );
         assert_ne!(WindowFromPoint(Pt { x: 135, y: 161 }), targets.hwnd);
         targets.hide();
@@ -855,38 +899,85 @@ fn render_panel() {
     }
 }
 #[cfg(test)]
+unsafe fn test_panel() -> (Panel, Settings) {
+    let (dc, cv) = surface(448, 672);
+    let (tdc, text) = surface(448 * AA, 48 * AA);
+    let p = Panel {
+        win: null_mut(),
+        cv,
+        text,
+        labels: HashMap::new(),
+        dc,
+        tdc,
+        k: 1.,
+        pos: Pt { x: 0, y: 0 },
+        was: false,
+        grab: 0,
+        off: (0, 0),
+        last: None,
+    };
+    let set = Settings {
+        amount: 0.4,
+        wind: 0.25,
+        on_windows: true,
+        paused: false,
+        clear: false,
+        quit: false,
+        tree: true,
+        scale: 1.35,
+        behind: true,
+    };
+    (p, set)
+}
+
+#[cfg(test)]
+#[test]
+fn clicks_between_frames_and_slider_release() {
+    unsafe {
+        let (mut p, mut set) = test_panel();
+        let pause = Pt { x: 110, y: 456 };
+        for expected in [true, false] {
+            p.sample(&mut set, &pause, true, true);
+            p.sample(&mut set, &pause, true, true);
+            p.sample(&mut set, &pause, true, false);
+            assert_eq!(set.paused, expected);
+        }
+        for (i, (y, _)) in SLIDERS.into_iter().enumerate() {
+            let y = y as i32;
+            p.sample(&mut set, &Pt { x: 40, y }, true, true);
+            assert!(p.dragging() && !p.moving());
+            p.sample(&mut set, &Pt { x: 512, y }, false, false);
+            assert_eq!(
+                [set.amount, set.wind, (set.scale * TREE_H).round()][i],
+                [1., 1., 308.][i]
+            );
+            assert!(!p.dragging());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn panel_fits_smaller_display_and_restores() {
+    unsafe {
+        let (mut panel, set) = test_panel();
+        panel.pos = Pt { x: 1300, y: 380 };
+        for (w, h) in [(800, 600), (1920, 1080)] {
+            panel.resize(w, h);
+            panel.draw(&set, Hit::None);
+            assert!(panel.pos.x + panel.cv.w <= w && panel.pos.y + panel.cv.h <= h);
+            assert_eq!(panel.cv.px.len(), (panel.cv.w * panel.cv.h) as usize);
+        }
+    }
+}
+
+#[cfg(test)]
 #[test]
 #[ignore = "measure slider repaint time in release mode"]
 fn slider_benchmark() {
     unsafe {
-        let (dc, cv) = surface(448, 672);
-        let (tdc, text) = surface(448 * AA, 48 * AA);
-        let mut p = Panel {
-            win: null_mut(),
-            cv,
-            text,
-            labels: HashMap::new(),
-            dc,
-            tdc,
-            k: 1.,
-            pos: Pt { x: 0, y: 0 },
-            was: false,
-            grab: 0,
-            off: (0, 0),
-            last: None,
-        };
-        let mut set = Settings {
-            amount: 0.4,
-            wind: 0.25,
-            on_windows: true,
-            paused: false,
-            clear: false,
-            quit: false,
-            tree: true,
-            scale: 1.35,
-            behind: true,
-        };
-        for i in 0..3 {
+        let (mut p, mut set) = test_panel();
+        for (i, (_, name)) in SLIDERS.iter().enumerate() {
             p.grab = i as u8 + 2;
             p.draw(&set, Hit::Track(i));
             let start = Instant::now();
@@ -902,7 +993,7 @@ fn slider_benchmark() {
             }
             println!(
                 "{} {:.3} ms",
-                SLIDERS[i].1,
+                name,
                 start.elapsed().as_secs_f64() * 1000. / 120.
             );
         }

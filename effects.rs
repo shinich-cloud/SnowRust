@@ -105,22 +105,25 @@ pub(super) fn clear_base(t: &Tree, floor: f32, h: &mut [f32], ps: &mut Vec<Puff>
     let start = ((t.x - 2. * width) / STEP).max(0.) as usize;
     let end = (((t.x + 2. * width) / STEP).ceil() as usize + 1).min(h.len());
     let mut mass = 0.;
-    for i in start..end {
+    for (i, height) in h.iter_mut().enumerate().take(end).skip(start) {
         let d = (i as f32 * STEP - t.x).abs() / width;
         if d < 1. {
-            let kept = h[i] * ease((d - 0.46) / 0.54);
-            mass += h[i] - kept;
-            h[i] = kept;
+            let kept = *height * ease((d - 0.46) / 0.54);
+            mass += *height - kept;
+            *height = kept;
         }
     }
     if mass > 1.5 {
         landing(ps, rng, t.x, floor - 1., width, 10.);
     }
+    if mass == 0. {
+        return;
+    }
     let shoulder =
         |i: usize| (1. - (((i as f32 * STEP - t.x).abs() / width - 1.47) / 0.45).abs()).max(0.);
     let norm = (start..end).map(shoulder).sum::<f32>().max(1.);
-    for i in start..end {
-        h[i] = (h[i] + mass * shoulder(i) / norm).min(14f32.max(h[i]));
+    for (i, height) in h.iter_mut().enumerate().take(end).skip(start) {
+        *height = (*height + mass * shoulder(i) / norm).min(14f32.max(*height));
     }
 }
 // Apply the same support constraint on the last button-up sample and during drag.
