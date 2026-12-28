@@ -114,6 +114,8 @@ extern "system" {
     fn GetForegroundWindow() -> H;
     fn GetDpiForWindow(hwnd: H) -> u32;
     fn GetWindowRect(h: H, r: *mut Rect) -> i32;
+    fn GetClientRect(h: H, r: *mut Rect) -> i32;
+    fn ClientToScreen(h: H, p: *mut Pt) -> i32;
     fn GetSystemMetrics(i: i32) -> i32;
     fn SystemParametersInfoW(a: u32, p: u32, v: *mut c_void, f: u32) -> i32;
     fn GetCursorPos(p: *mut Pt) -> i32;
@@ -538,8 +540,77 @@ fn is_desktop(c: &str) -> bool {
     )
 }
 
-fn is_fullscreen(r: Rect, w: i32, h: i32, zoomed: bool, class: &str) -> bool {
-    !zoomed && r.l <= 0 && r.t <= 0 && r.r >= w && r.b >= h && !is_desktop(class)
+fn covers_screen(r: Rect, w: i32, h: i32) -> bool {
+    // Allow a single physical pixel of rounding at fractional display scales.
+    r.l <= 1 && r.t <= 1 && r.r >= w - 1 && r.b >= h - 1
+}
+
+fn fullscreen_bounds(frame: Rect, client: Option<Rect>, w: i32, h: i32, zoomed: bool) -> bool {
+    if !covers_screen(frame, w, h) {
+        return false;
+    }
+    // Browser players can retain WS_MAXIMIZE in fullscreen. A maximized
+    // window's invisible resize borders alone must not count as video.
+    !zoomed || client.is_some_and(|area| covers_screen(area, w, h))
+}
+
+unsafe fn client_bounds(hwnd: H) -> Option<Rect> {
+    let mut r = Rect::default();
+    let mut origin = Pt { x: 0, y: 0 };
+    if GetClientRect(hwnd, &mut r) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
+        return None;
+    }
+    Some(Rect {
+        l: origin.x,
+        t: origin.y,
+        r: origin.x + r.r,
+        b: origin.y + r.b,
+    })
+}
+
+// Inspect the primary display in z-order. Fullscreen video may live in a
+// separate, untitled window while a popup or another monitor has focus.
+unsafe fn fullscreen_on_primary(w: i32, h: i32, own: [H; 3], windows: &mut Vec<H>) -> bool {
+    windows.clear();
+    EnumWindows(collect, windows as *mut Vec<H> as isize);
+    for &hwnd in windows.iter() {
+        if own.contains(&hwnd) || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            continue;
+        }
+        let mut bounds = Rect::default();
+        if GetWindowRect(hwnd, &mut bounds) == 0 || !in_rect(&bounds, w as f32 / 2., h as f32 / 2.)
+        {
+            continue;
+        }
+        let ex = GetWindowLongW(hwnd, -20);
+        if ex & 0x20 != 0 {
+            continue;
+        }
+        let class = class_of(hwnd);
+        if is_desktop(&class) || is_popup_class(&class) || class == "Shell_TrayWnd" {
+            continue;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(hwnd, 14, &mut cloaked as *mut _ as *mut c_void, 4);
+        if cloaked != 0 {
+            continue;
+        }
+        if covers_screen(bounds, w, h) {
+            let mut visible = Rect::default();
+            if DwmGetWindowAttribute(hwnd, 9, &mut visible as *mut _ as *mut c_void, 16) != 0 {
+                visible = bounds;
+            }
+            let zoomed = IsZoomed(hwnd) != 0;
+            if fullscreen_bounds(visible, client_bounds(hwnd), w, h, zoomed) {
+                return true;
+            }
+        }
+        // Small controls and floating tool windows should not unhide snow.
+        if ex & 0x80 == 0 && bounds.r - bounds.l >= w / 2 && bounds.b - bounds.t >= h / 2 {
+            return false;
+        }
+    }
+    false
 }
 
 fn follow_window(a: &Surface, z: &Surface, balls: &mut [Ball], mounds: &mut [Mound]) {
@@ -1438,7 +1509,9 @@ fn main() {
         let mut rolling = None::<u32>;
         let (mut was_l, mut was_r, mut hidden) = (false, false, false);
         let mut floor = floor;
-        let mut full_since: Option<Instant> = None;
+        let mut video_windows = Vec::new();
+        let mut next_video_check = Instant::now();
+        let mut last_fullscreen: Option<Instant> = None;
         let mut last_fg: H = null_mut();
         let mut next_scan = Instant::now();
         let mut follow_until = Instant::now();
@@ -1522,15 +1595,17 @@ fn main() {
             };
             last = start;
             let fg = GetForegroundWindow();
-            let mut fr = Rect::default();
-            let full = !fg.is_null()
-                && fg != win
-                && GetWindowRect(fg, &mut fr) != 0
-                && is_fullscreen(fr, w, h, IsZoomed(fg) != 0, &class_of(fg));
-            if !full {
-                full_since = None;
-            } else if full_since.is_none() {
-                full_since = Some(Instant::now());
+            let display = (GetSystemMetrics(0), GetSystemMetrics(1));
+            if start >= next_video_check {
+                next_video_check = start + Duration::from_millis(100);
+                if fullscreen_on_primary(
+                    display.0,
+                    display.1,
+                    [win, targets.hwnd, panel.win],
+                    &mut video_windows,
+                ) {
+                    last_fullscreen = Some(start);
+                }
             }
 
             let key = !pause_registered && down(0x11) && down(0x12) && down(0x53);
@@ -1540,7 +1615,8 @@ fn main() {
             was_key = key;
             let (frozen, hide) = freeze(
                 set.paused,
-                full_since.is_some_and(|t| t.elapsed() > Duration::from_millis(240)),
+                last_fullscreen
+                    .is_some_and(|t| start.duration_since(t) < Duration::from_millis(260)),
             );
             if hide != hidden {
                 hidden = hide;
@@ -1553,9 +1629,7 @@ fn main() {
                 ShowWindow(win, if hide { 0 } else { 8 });
             }
 
-            let display = (GetSystemMetrics(0), GetSystemMetrics(1));
-            let resized =
-                display != (w, h) && display.0 > 0 && display.1 > 0 && full_since.is_none();
+            let resized = display != (w, h) && display.0 > 0 && display.1 > 0 && !hidden;
             if resized {
                 let ratio = display.0 as f32 / sw;
                 (w, h) = display;
@@ -2055,9 +2129,12 @@ fn main() {
                     floor_contact(&mut balls, &held, floor, h);
                 }
                 if set.tree {
+                    let previous = (tree.x, tree.y);
                     tree.step(mx, my, floor, sw, weather.wind);
-                    if let Some(h) = heaps.get_mut(&0) {
-                        clear_base(&tree, floor, h, &mut puffs, &mut rng);
+                    if tree.y >= floor && previous != (tree.x, tree.y) {
+                        if let Some(h) = heaps.get_mut(&0) {
+                            pack_base(&tree, floor, h, &mut puffs, &mut rng);
+                        }
                     }
                 }
                 let want = if l || r {
@@ -2416,23 +2493,67 @@ mod tests {
     }
     #[test]
     fn fullscreen_detection() {
-        let r = Rect {
+        let screen = Rect {
             l: 0,
             t: 0,
             r: 1920,
             b: 1080,
         };
-        assert!(is_fullscreen(r, 1920, 1080, false, "Game"));
-        assert!(!is_fullscreen(r, 1920, 1080, true, "Chrome"));
+        let work = Rect { b: 1032, ..screen };
+        assert!(fullscreen_bounds(screen, None, 1920, 1080, false));
+        assert!(fullscreen_bounds(screen, Some(screen), 1920, 1080, true));
+        assert!(!fullscreen_bounds(work, Some(work), 1920, 1080, true));
+        assert!(!fullscreen_bounds(work, Some(work), 1920, 1080, false));
         for c in ["WorkerW", "Progman", "#32769"] {
-            assert!(!is_fullscreen(r, 1920, 1080, false, c));
+            assert!(is_desktop(c));
         }
-        assert!(!is_fullscreen(
-            Rect { b: 1032, ..r },
+    }
+    #[test]
+    fn fullscreen_player_uses_visible_area_and_primary_monitor() {
+        let frame = Rect {
+            l: -8,
+            t: -8,
+            r: 1928,
+            b: 1088,
+        };
+        let video = Rect {
+            l: 0,
+            t: 0,
+            r: 1920,
+            b: 1080,
+        };
+        assert!(fullscreen_bounds(frame, Some(video), 1920, 1080, true));
+        assert!(!fullscreen_bounds(
+            frame,
+            Some(Rect { t: 32, ..video }),
             1920,
             1080,
-            false,
-            "App"
+            true
+        ));
+        assert!(!fullscreen_bounds(
+            frame,
+            Some(Rect { b: 1032, ..video }),
+            1920,
+            1080,
+            true
+        ));
+        assert!(!fullscreen_bounds(
+            Rect {
+                l: 1920,
+                r: 3840,
+                ..video
+            },
+            None,
+            1920,
+            1080,
+            false
+        ));
+        assert!(fullscreen_bounds(
+            Rect { b: 1079, ..video },
+            Some(video),
+            1920,
+            1080,
+            true
         ));
     }
     #[test]
@@ -3061,10 +3182,42 @@ mod motion {
         let mut rng = Rng(713);
         for _ in 0..300 {
             t.step(0., 0., 600., 800., 0.);
-            clear_base(&t, 600., &mut h, &mut ps, &mut rng);
+            pack_base(&t, 600., &mut h, &mut ps, &mut rng);
         }
-        assert_eq!(h[100], 0.);
+        assert_eq!(h[100], 8.);
         assert!(h[93] > 10. && h[107] > 10. && !ps.is_empty());
+    }
+    #[test]
+    fn tree_base_keeps_an_unbroken_layer() {
+        let mut rng = Rng(14);
+        let s = Surface {
+            key: 0,
+            l: 0.,
+            r: 800.,
+            y: 600.,
+            bottom: 600.,
+        };
+        for scale in [0.65, 1.35, 2.2] {
+            let t = Tree {
+                x: 401.5,
+                y: 600.,
+                scale,
+                ..Tree::default()
+            };
+            for snow in [0., 2., 7.5, 12., 26.] {
+                let mut h = vec![snow; len_of(&s)];
+                let mut ps = Vec::new();
+                for _ in 0..400 {
+                    pack_base(&t, 600., &mut h, &mut ps, &mut rng);
+                }
+                for x in 370..435 {
+                    assert!(depth(&s, &h, x as f32) >= snow.min(8.) - 0.1);
+                }
+                if snow <= 8. {
+                    assert!(h.iter().all(|&v| v == snow));
+                }
+            }
+        }
     }
     #[test]
     fn drag_one_ball_through_the_base() {
@@ -3383,6 +3536,52 @@ mod weather_tests {
         assert!((65..=120).contains(&w.flakes.len()));
         assert!(w.flakes.iter().any(|f| f.vx > 0.0));
         assert!(w.flakes.iter().any(|f| f.vx < 0.0));
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn fullscreen_video_window_and_controls() {
+    unsafe {
+        extern "system" {
+            fn DestroyWindow(h: H) -> i32;
+        }
+        SetProcessDPIAware();
+        let (w, h) = (GetSystemMetrics(0), GetSystemMetrics(1));
+        // Untitled borderless player without focus, plus a small floating
+        // control. One alpha unit keeps this desktop test unobtrusive.
+        let create = |width, height| {
+            let win = CreateWindowExW(
+                0x08080088,
+                wide("STATIC").as_ptr(),
+                null(),
+                0x80000000,
+                (w - width) / 2,
+                (h - height) / 2,
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            assert!(!win.is_null());
+            SetLayeredWindowAttributes(win, 0, 1, 2);
+            ShowWindow(win, 8);
+            win
+        };
+        let player = create(w, h);
+        let controls = create(220, 48);
+        let mut windows = Vec::new();
+        let full = fullscreen_on_primary(w, h, [null_mut(); 3], &mut windows);
+        let ignored = fullscreen_on_primary(w, h, [player, controls, null_mut()], &mut windows);
+        SetWindowPos(player, -1, 0, 0, w, h - 48, 0x10);
+        let after = fullscreen_on_primary(w, h, [null_mut(); 3], &mut windows);
+        DestroyWindow(controls);
+        DestroyWindow(player);
+        assert!(full);
+        assert_eq!(after, ignored);
     }
 }
 

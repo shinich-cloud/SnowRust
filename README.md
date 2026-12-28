@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.3">What’s new in 12.0.3</a>
+  &nbsp; · &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.4">What’s new in 12.0.4</a>
   &nbsp; · &nbsp; <a href="#controls">Controls</a>
   &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a>
 </p>
@@ -34,7 +34,7 @@
 
 <img src="docs/images/desktop.png" width="100%" alt="SnowRust settings with Snowfall at 40%, Wind at 25% and Tree height turned up to 308 px, alongside two snowmen and a decorated pine">
 
-<sub>Preview rendered with SnowRust 12.0.3. The tree is set to its maximum height here. The illustrated background is for the previews only. SnowRust keeps your wallpaper.</sub>
+<sub>Preview rendered with SnowRust 12.0.4. The tree is set to its maximum height here. The illustrated background is for the previews only. SnowRust keeps your wallpaper.</sub>
 
 | Setting | On launch | What it does |
 | --- | ---: | --- |
@@ -65,7 +65,7 @@
 
 SnowRust simulates motion at **120 Hz**. The overlay targets **24 FPS** during quiet snowfall, **60 FPS** during motion and up to **120 FPS** while dragging or rolling. A slider redraws its own row independently of the snow animation.
 
-When SnowRust detects a full-screen app, it hides the overlay and suspends the simulation after about a quarter of a second. Returning to the desktop resumes the scene unless you paused it manually. Windowed games can keep the overlay active.
+When a video or game fills the primary display, SnowRust hides the entire overlay and suspends the simulation. The player controls stay clickable. Exit full screen to bring the scene back. If you paused it manually, it stays paused. Windowed games and videos can keep the overlay active.
 
 ## Troubleshooting
 
@@ -130,7 +130,7 @@ cargo test --release --locked benchmark -- --ignored --nocapture --test-threads=
 cargo test --release --locked -- --include-ignored --test-threads=1
 ```
 
-The full suite creates temporary windows to check focus, hit targets and snow falling from a minimized window. The benchmarks measure individual operations. They do not measure end-to-end input latency or desktop FPS.
+The full suite creates temporary windows to check focus, hit targets, full-screen detection and snow falling from a minimized window. The benchmarks measure individual operations. They do not measure end-to-end input latency or desktop FPS.
 
 </details>
 

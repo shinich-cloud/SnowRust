@@ -97,7 +97,9 @@ pub(super) fn landing(ps: &mut Vec<Puff>, rng: &mut Rng, x: f32, y: f32, r: f32,
         }
     }
 }
-pub(super) fn clear_base(t: &Tree, floor: f32, h: &mut [f32], ps: &mut Vec<Puff>, rng: &mut Rng) {
+// Displace only the loose top layer. Repeated contact must never dig a
+// transparent trench through the packed snow under the lowest branches.
+pub(super) fn pack_base(t: &Tree, floor: f32, h: &mut [f32], ps: &mut Vec<Puff>, rng: &mut Rng) {
     if floor - t.y > 1. || h.is_empty() {
         return;
     }
@@ -108,7 +110,8 @@ pub(super) fn clear_base(t: &Tree, floor: f32, h: &mut [f32], ps: &mut Vec<Puff>
     for (i, height) in h.iter_mut().enumerate().take(end).skip(start) {
         let d = (i as f32 * STEP - t.x).abs() / width;
         if d < 1. {
-            let kept = *height * ease((d - 0.46) / 0.54);
+            let limit = 8. + (MAXH - 8.) * ease(d);
+            let kept = height.min(limit);
             mass += *height - kept;
             *height = kept;
         }
