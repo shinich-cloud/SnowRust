@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/snowrust.png" width="100%" alt="SnowRust — Interactive snow for your desktop on Windows 11 x64">
+  <img src="https://raw.githubusercontent.com/shinich-cloud/SnowRust/v12.0.4/docs/images/snowrust.png" width="100%" alt="SnowRust — Interactive snow for your desktop on Windows 11 x64">
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 ## Build a snowman
 
-<img src="docs/images/snowman.gif" width="100%" alt="A pointer lifts a smaller snowball onto a larger one, changes the snowman’s hat and rolls another ball into the base. The pieces settle into a drift.">
+<img src="https://raw.githubusercontent.com/shinich-cloud/SnowRust/v12.0.4/docs/images/snowman.gif" width="100%" alt="A pointer lifts a smaller snowball onto a larger one, changes the snowman’s hat and rolls another ball into the base. The pieces settle into a drift.">
 
 1. **Roll.** Sweep along a snowy edge **without clicking**. Once a ball forms, move the pointer away from the edge before rolling a second, smaller ball.
 2. **Stack.** Drag the smaller ball just above the larger one and release gently. The face appears and the eyes follow your pointer.
@@ -32,7 +32,7 @@
 
 ## Settings
 
-<img src="docs/images/desktop.png" width="100%" alt="SnowRust settings with Snowfall at 40%, Wind at 25% and Tree height turned up to 308 px, alongside two snowmen and a decorated pine">
+<img src="https://raw.githubusercontent.com/shinich-cloud/SnowRust/v12.0.4/docs/images/desktop.png" width="100%" alt="SnowRust settings with Snowfall at 40%, Wind at 25% and Tree height turned up to 308 px, alongside two snowmen and a decorated pine">
 
 <sub>Preview rendered with SnowRust 12.0.4. The tree is set to its maximum height here. The illustrated background is for the previews only. SnowRust keeps your wallpaper.</sub>
 
