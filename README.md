@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/shinich-cloud/SnowRust/v12.0.4/docs/images/snowrust.png" width="100%" alt="SnowRust — Interactive snow for your desktop on Windows 11 x64">
+  <img src="snowrust.png" width="100%" alt="SnowRust — Interactive snow for your desktop on Windows 11 x64">
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/shinich-cloud/SnowRust/releases/latest/download/SnowRust-Windows-x64.exe">Download for Windows x64 ↓</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.4">What’s new in 12.0.4</a>
+  &nbsp; · &nbsp; <a href="https://github.com/shinich-cloud/SnowRust/releases/tag/v12.0.5">What’s new in 12.0.5</a>
   &nbsp; · &nbsp; <a href="#controls">Controls</a>
   &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a>
 </p>
@@ -32,9 +32,9 @@
 
 ## Settings
 
-<img src="https://raw.githubusercontent.com/shinich-cloud/SnowRust/v12.0.4/docs/images/desktop.png" width="100%" alt="SnowRust settings with Snowfall at 40%, Wind at 25% and Tree height turned up to 308 px, alongside two snowmen and a decorated pine">
+<img src="desktop.png" width="100%" alt="SnowRust settings with Snowfall at 40%, Wind at 25% and Tree height turned up to 308 px, alongside two snowmen and a decorated pine">
 
-<sub>Preview rendered with SnowRust 12.0.4. The tree is set to its maximum height here. The illustrated background is for the previews only. SnowRust keeps your wallpaper.</sub>
+<sub>Preview rendered with SnowRust 12.0.5. The tree is set to its maximum height here. The illustrated background is for the previews only. SnowRust keeps your wallpaper.</sub>
 
 | Setting | On launch | What it does |
 | --- | ---: | --- |
@@ -150,4 +150,4 @@ The full suite creates temporary windows to check focus, hit targets, full-scree
 
 ## Artwork
 
-The decorated tree uses [Vecteezy artwork 52934430](https://www.vecteezy.com/png/52934430-decorated-christmas-tree-with-festive-lights-isolated-on) by Vecteezy, embedded as a premultiplied BGRA texture in `fir.bgra`. The tree artwork is subject to its separate Vecteezy license.
+SnowRust draws the pine needles, ornaments, lights and star in [art.rs](art.rs). It generates the tree once and uses the same pixels to draw the branches, detect clicks and catch falling snow. No external tree texture is required.
